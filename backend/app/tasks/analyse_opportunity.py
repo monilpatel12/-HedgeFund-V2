@@ -46,19 +46,28 @@ VERDICT_TTL = 86400  # 24 hours
 # Maps each persona to (provider, model) tuple
 # provider: "deepseek" or "openrouter"
 # model: model string to pass to the provider's API
+#
+# Zero-cost OpenRouter slugs get retired without notice, and this project has
+# already lost three of them: qwen3.6-plus-preview:free, then
+# ling-3.0-flash-fin:free (now paid-only), then ling-3.1-flash (returns 429,
+# saturated). Both values below are therefore read from the environment, so
+# replacing a dead model is a .env edit and a restart rather than a code change
+# and an image rebuild.
+#
+# To route one persona differently, override its entry in PERSONA_MODEL_MAP
+# after the comprehension below.
+AGENT_PROVIDER = os.environ.get("AGENT_PROVIDER", "openrouter")
+AGENT_MODEL = os.environ.get(
+    "AGENT_MODEL", "nvidia/nemotron-3-super-120b-a12b:free"
+)
+
 PERSONA_MODEL_MAP: dict[str, tuple[str, str]] = {
-    "buffett":       ("openrouter", "qwen/qwen3.6-plus-preview:free"),
-    "munger":        ("openrouter", "qwen/qwen3.6-plus-preview:free"),
-    "ackman":        ("openrouter", "qwen/qwen3.6-plus-preview:free"),
-    "cohen":         ("deepseek",   "deepseek-reasoner"),
-    "dalio":         ("deepseek",   "deepseek-reasoner"),
-    "soros":         ("deepseek",   "deepseek-reasoner"),
-    "druckenmiller": ("deepseek",   "deepseek-reasoner"),
+    persona: (AGENT_PROVIDER, AGENT_MODEL) for persona in AGENTS
 }
 
 # Default fallback if persona not found in map
-DEFAULT_PROVIDER = "deepseek"
-DEFAULT_MODEL = "deepseek-reasoner"
+DEFAULT_PROVIDER = AGENT_PROVIDER
+DEFAULT_MODEL = AGENT_MODEL
 
 
 def get_persona_model_config(persona_name: str) -> tuple[str, str]:

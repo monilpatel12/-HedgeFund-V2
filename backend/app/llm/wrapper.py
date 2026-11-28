@@ -58,9 +58,12 @@ def _make_strict_schema(schema: dict) -> dict:
 
 ProviderType = Literal["deepseek", "openrouter"]
 
-# Default model — deepseek-reasoner for reasoning-heavy agent work
-DEFAULT_MODEL = "deepseek-reasoner"
-DEFAULT_PROVIDER: ProviderType = "deepseek"
+# Reads the same environment overrides as app/tasks/analyse_opportunity.py so
+# the two cannot drift apart when a free model slug is retired.
+DEFAULT_MODEL = os.environ.get(
+    "AGENT_MODEL", "nvidia/nemotron-3-super-120b-a12b:free"
+)
+DEFAULT_PROVIDER: ProviderType = os.environ.get("AGENT_PROVIDER", "openrouter")  # type: ignore[assignment]
 
 # Provider API configurations
 PROVIDER_CONFIG: dict[str, dict[str, str]] = {
@@ -98,6 +101,13 @@ def _get_client(provider: ProviderType) -> AsyncOpenAI:
 # Conservative per-call cost estimate for pre-flight budget check
 _PREFLIGHT_ESTIMATE_USD = 0.005
 
+# Reasoning models emit their thinking trace against the same output budget as
+# the answer, so a tight ceiling can exhaust the budget before any JSON is
+# produced and surface as a parse failure rather than a truncation. The cohen
+# prompt was observed truncating mid-JSON at 4096; Ling allows 32768 output
+# tokens, so there is headroom to spare here.
+_DEFAULT_MAX_TOKENS = 8192
+
 
 async def llm_call(
     model: str,
@@ -106,7 +116,7 @@ async def llm_call(
     redis_client: Any,
     provider: ProviderType = DEFAULT_PROVIDER,
     daily_limit_usd: float = DEFAULT_DAILY_LIMIT_USD,
-    max_tokens: int = 1024,
+    max_tokens: int = _DEFAULT_MAX_TOKENS,
 ) -> dict[str, Any]:
     """Make a single LLM call through the cost gate with provider routing."""
     tracker = SpendTracker(redis_client, daily_limit_usd=daily_limit_usd)
@@ -173,7 +183,7 @@ async def llm_call_with_persona(
     provider: ProviderType = DEFAULT_PROVIDER,
     model: str = DEFAULT_MODEL,
     daily_limit_usd: float = DEFAULT_DAILY_LIMIT_USD,
-    max_tokens: int = 1024,
+    max_tokens: int = _DEFAULT_MAX_TOKENS,
 ) -> dict[str, Any]:
     """Render persona prompt and call LLM with cost gate and provider routing."""
     # Log agent routing at the START of every call
@@ -215,7 +225,7 @@ async def llm_call_with_persona_parsed(
     provider: ProviderType = DEFAULT_PROVIDER,
     model: str = DEFAULT_MODEL,
     daily_limit_usd: float = DEFAULT_DAILY_LIMIT_USD,
-    max_tokens: int = 1024,
+    max_tokens: int = _DEFAULT_MAX_TOKENS,
 ) -> AgentVerdict:
     """Call LLM with structured JSON output, return validated AgentVerdict.
     

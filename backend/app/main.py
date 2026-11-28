@@ -16,19 +16,28 @@ logger = logging.getLogger(__name__)
 
 
 def _check_api_keys() -> None:
-    """Check for required API keys at startup and log errors if missing."""
-    deepseek_key = os.environ.get("DEEPSEEK_API_KEY")
-    openrouter_key = os.environ.get("OPENROUTER_API_KEY")
-    
-    if not deepseek_key:
-        logger.error("[STARTUP ERROR] DEEPSEEK_API_KEY not set")
-    else:
-        logger.info("[STARTUP] DEEPSEEK_API_KEY is configured")
-    
-    if not openrouter_key:
-        logger.error("[STARTUP ERROR] OPENROUTER_API_KEY not set")
-    else:
-        logger.info("[STARTUP] OPENROUTER_API_KEY is configured")
+    """Check the API keys for providers the personas actually route to.
+
+    Only providers referenced by PERSONA_MODEL_MAP are checked, so an unused
+    provider's key being absent is not reported as a startup error.
+    """
+    from app.llm.wrapper import PROVIDER_CONFIG
+
+    for provider in sorted({provider for provider, _ in PERSONA_MODEL_MAP.values()}):
+        config = PROVIDER_CONFIG.get(provider)
+        if config is None:
+            logger.error("[STARTUP ERROR] Unknown provider '%s' in routing table", provider)
+            continue
+
+        env_var = config["api_key_env"]
+        if os.environ.get(env_var):
+            logger.info("[STARTUP] %s is configured", env_var)
+        else:
+            logger.error(
+                "[STARTUP ERROR] %s not set — every persona routed to '%s' will fail",
+                env_var,
+                provider,
+            )
 
 
 def _log_routing_table() -> None:
