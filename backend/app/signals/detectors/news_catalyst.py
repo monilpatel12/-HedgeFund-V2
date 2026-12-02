@@ -8,17 +8,12 @@ IMPORTANT: Does NOT filter on sentiment column — sentiment is unpopulated
 """
 from __future__ import annotations
 
-import os
-
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-_RAW_KEYWORDS = os.environ.get(
-    "NEWS_CATALYST_KEYWORDS",
-    "earnings,surprise,partnership,acquisition,FDA,approval,revenue,upgrade",
-)
+from app.core.config import get_settings
 
-NEWS_CATALYST_KEYWORDS: list[str] = [kw.strip() for kw in _RAW_KEYWORDS.split(",") if kw.strip()]
+NEWS_CATALYST_KEYWORDS: list[str] = get_settings().news_catalyst_keywords
 
 # Build ILIKE clause dynamically — ILIKE patterns cannot be parameterized as
 # arrays in PostgreSQL, so we inject them as string literals into the query.

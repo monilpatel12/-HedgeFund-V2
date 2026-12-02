@@ -5,9 +5,9 @@ preventing unnecessary LLM calls in Phase 3.
 """
 from __future__ import annotations
 
-import os
+from app.core.config import get_settings
 
-QUALITY_GATE_THRESHOLD = float(os.environ.get("SIGNAL_QUALITY_GATE", "0.35"))
+QUALITY_GATE_THRESHOLD = get_settings().signal_quality_gate
 
 
 def passes_gate(composite_score: float) -> bool:

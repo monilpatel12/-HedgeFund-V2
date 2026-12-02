@@ -5,15 +5,9 @@ Weights are env-var configurable; unrecognised signal types contribute 0 weight.
 """
 from __future__ import annotations
 
-import os
+from app.core.config import get_settings
 
-WEIGHTS: dict[str, float] = {
-    "volume_spike": float(os.environ.get("WEIGHT_VOLUME_SPIKE", "0.25")),
-    "price_breakout": float(os.environ.get("WEIGHT_PRICE_BREAKOUT", "0.25")),
-    "insider_cluster": float(os.environ.get("WEIGHT_INSIDER_CLUSTER", "0.20")),
-    "news_catalyst": float(os.environ.get("WEIGHT_NEWS_CATALYST", "0.20")),
-    "sector_momentum": float(os.environ.get("WEIGHT_SECTOR_MOMENTUM", "0.10")),
-}
+WEIGHTS: dict[str, float] = get_settings().signal_weights
 
 
 def compute_composite_score(signals: list[dict]) -> float:

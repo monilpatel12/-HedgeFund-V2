@@ -54,6 +54,7 @@ Success looks like:
 6. **Measure it.** If it is not tested or evaluated, it is not done.
 7. **Cost-aware by design.** Demand-driven polling, caching, budgets, and model routing.
 8. **Provider-agnostic.** Data sources and LLMs sit behind interfaces with fallbacks. Nothing depends on one free tier.
+9. **Production-grade regardless of scale or budget.** Today's low traffic and small budget do not shrink the design. Model choice, prices, and spend caps are configuration; raising a budget or a traffic limit must not need architecture changes.
 
 ---
 
@@ -76,6 +77,13 @@ Success looks like:
 - Read-only portfolio analysis via CSV import, and later broker MCP servers (Webull, Robinhood) with trading tools filtered out at the client layer.
 - Daily digest sent only to the user's own verified email.
 - An "Ask" chat agent over the same data layer.
+
+### Deployment context [DECIDED]
+
+- **Audience:** recruiters and hiring managers who get the link through the owner's resume. Progress is shared on LinkedIn without the live link. Traffic will be low.
+- **Budget:** at most **$20 per month** for LLM calls, enforced twice: by the app (section 11.6) and by a spending limit or prepaid balance set in the model provider's dashboard.
+- **Standard:** low traffic is not a reason to cut corners. The system is built to production standards and to scale by design (stateless services, queue-backed workers, caching, rate limits, observability), with deliberately simple infrastructure. See section 11.7.
+- **A link on a résumé is still a public URL.** It can be forwarded, scraped, or guessed, so protection does not rely on obscurity.
 
 ---
 
@@ -114,8 +122,8 @@ Important implementation details [VERIFIED]:
 - Persona tasks retry up to 3 times (30 s countdown). If one fails permanently, the counter never reaches `AGENT_COUNT` and the committee never runs. There is no timeout or partial-committee fallback.
 - **Macro snapshot** is the latest daily close for `^VIX`, `^TNX`, `^IRX`, `DX-Y.NYB`, `^GSPC`, `CL=F`, cached in Redis (TTL 30 min), refreshed every 15 min. It is not real-time.
 - **News** comes only from yfinance `Ticker.news`. The `NewsItem.sentiment` column exists but nothing populates it. `news_catalyst` uses keyword `ILIKE` matching, with SQL assembled from env-configured keywords.
-- **Spend tracker:** a model missing from `COST_PER_MTOK` now records $0.00 with a warning, which means it silently bypasses the daily cap.
-- A code-derived guide exists at `HEDGEFUND_AI_PROJECT_GUIDE.md` (a snapshot; may go stale).
+- **Spend tracker:** a model missing from `MODEL_CATALOG` now records $0.00 with a warning, which means it silently bypasses the daily cap.
+- A code-derived guide exists at `docs/HEDGEFUND_AI_PROJECT_GUIDE.md` (a snapshot; may go stale).
 
 ### 5.2 Tech stack (actual)
 
@@ -129,7 +137,8 @@ Important implementation details [VERIFIED]:
 | Cache/queue/pubsub | Redis 7 |
 | Data | yfinance for everything (prices, news, fundamentals, insider, macro) |
 | Validation | Pydantic v2; strict structured output schemas for verdicts |
-| Resilience | tenacity retries; Redis daily LLM spend cap (default $10/day) |
+| Configuration | pydantic-settings (added Phase 1 to centralize env reads); `app/core/config.py` is the only place that reads configuration; model prices and capabilities in `app/core/llm_config.py` |
+| Resilience | tenacity retries; Redis daily LLM spend cap (`LLM_DAILY_CAP_USD`, default $1/day; monthly cap `LLM_MONTHLY_CAP_USD` defined, enforced from Phase 3; see 11.6) |
 | Frontend | Vite 6, React 19, TypeScript, Tailwind, shadcn/ui, @xyflow/react (React Flow), dagre (NOT Next.js) |
 | Packaging | Docker Compose: timescaledb, redis, api, celery_worker, celery_beat |
 
@@ -139,7 +148,7 @@ All personas now use one env-configured model: `AGENT_PROVIDER` (default `openro
 
 Free OpenRouter models are fragile: the project has already lost three slugs (a Qwen preview, a Ling flash-fin free tier, and a saturated Ling 3.1 flash). Replacing a dead model is meant to be a `.env` edit and restart. Treat any free model as temporary (see section 12).
 
-The pricing table (`llm/spend_tracker.py`) lists the current models. A model missing from it records $0.00 and bypasses the daily cap, so every model in use must be added there.
+Prices now live in the model catalog, `MODEL_CATALOG` in `app/core/llm_config.py` (moved from `llm/spend_tracker.py` in Phase 1); unverified capability, tier, and data-use fields are left `None` or `"unknown"`. A model missing from it records $0.00 and bypasses the daily cap, so every model in use must be added there.
 
 ### 5.4 Personas and information asymmetry
 
@@ -180,15 +189,15 @@ Timescale hypertables and tables: `PriceOHLCV`, `Fundamentals`, `InsiderTrade`, 
 ### 5.8 Known gaps and issues [VERIFIED]
 
 1. **No tests exist.**
-2. **Watchlist is a duplicated default.** `WATCHLIST` env var with the same 20-ticker default (small/mid-cap thematic names) copy-pasted in `ingest_price.py`, `ingest_news.py`, `backfill_history.py`, and `scan_market.py`. The owner reports running with 4 tickers (likely set in `.env`).
+2. **[FIXED in Phase 1: the default now lives only in `app/core/config.py` and all six files use `settings.watchlist`.]** **Watchlist is a duplicated default.** `WATCHLIST` env var with the same 20-ticker default (small/mid-cap thematic names) copy-pasted in six files: `ingest_price.py`, `ingest_news.py`, `ingest_fundamentals.py`, `ingest_insider.py`, `backfill_history.py`, and `scan_market.py`. The owner reports running with 4 tickers (likely set in `.env`).
 3. **LangGraph is decorative.** One node, no real orchestration.
 4. **yfinance is the only active data source** for prices, news, fundamentals, insider, and macro. It is unofficial, can rate-limit or IP-ban, and has no uptime guarantee. `connectors/massive.py` and `connectors/fmp.py` exist but nothing uses them.
 5. **Data is stale for real-world use:** only daily price bars, news every 15 min, scans every 15 min, all on a fixed list, all hours.
 6. **News flows into persona prompts through the `{{data_context_json}}` template.** Munger, Dalio, Soros, and Druckenmiller see news. No sanitization or quarantine exists. This is a prompt-injection surface.
 7. **Advice-shaped output:** CIO `suggested_allocation_pct` and `INVEST`.
-8. **Committee, variance, and asymmetric logic are calibrated for 7 personas** (and some docstrings say 5).
+8. **Committee, variance, and asymmetric logic are calibrated for 7 personas** (docstrings were made count-neutral in Phase 1).
 9. **Demo endpoint is fake** (random verdicts), not representative for visitors.
-10. **Stale docs:** `.planning/` describes a different stack. Ignore it.
+10. **Stale docs:** `docs/archive/.planning/` describes a different stack. Ignore it.
 11. **Fragile model routing:** one env-configured free model for all personas; free slugs get retired often.
 12. **Fan-in has no timeout or partial result** (section 5.1), and there is no idempotency for duplicate opportunity ids.
 13. **Unpriced models bypass the spend cap** (section 5.3).
@@ -260,6 +269,33 @@ User ticker(s) -> | API (FastAPI)               |  validate (US/TSX), rate limit
 - A **Committee subgraph**: parallel persona nodes, then deterministic committee and CIO nodes.
 - An **Explainer subgraph**: a tool-calling loop node with a step limit, tool allowlist, and budget; checkpointed.
 - Keep Celery for scheduling and background work. LangGraph is for orchestration inside a run.
+
+### 7.3 Target code layout [PROPOSED]
+
+The current layout is sound and stays. The backend is small (about 5,300 lines) and already foldered by responsibility. We grow it by adding folders **in the phase that needs them**, never as empty scaffolding, and we do not mass-move files before tests exist.
+
+```
+backend/
+  app/
+    core/          settings, logging, shared constants                      (Phase 1)
+    agents/        personas, loader, partitioner, schemas, graphs
+    analysis/      committee, cio, variance, asymmetric
+    services/      context building, brief assembly                         (Phases 3, 12)
+    providers/     data provider interfaces and adapters; replaces connectors/  (Phase 6)
+    guardrails/    quarantine, input and output checks                      (Phases 11-12)
+    explainer/     Move Explainer agent, tools, attribution                 (Phase 13)
+    llm/           wrapper, spend tracker
+    signals/       detectors, scorer, gate, queue
+    routers/       HTTP endpoints
+    tasks/         thin Celery entry points only
+    db/            engine, models, deps
+  tests/           unit, integration, fixtures                              (Phase 2)
+  evals/           datasets, runners, reports                               (Phase 14)
+docs/              guide, archive, decisions, assets
+frontend/          untouched until Phase 17
+```
+
+Rules: Celery tasks and routers stay thin and call into services or domain code; no business logic in tasks. Only one place reads configuration (`app/core/config.py`).
 
 ---
 
@@ -352,7 +388,7 @@ Freshness ceiling: the app can never be fresher than the provider's data. Show "
 
 Goal: replace yfinance as the sole source with reliable providers behind a common interface, keeping yfinance only as a last-resort fallback.
 
-**Implementation status:** none of the candidates below is implemented. The codebase today uses only yfinance (active); `connectors/massive.py` and `connectors/fmp.py` exist but no task calls them. Finnhub and Marketaux are candidates, not requirements. The Phase 1 spike decides.
+**Implementation status:** none of the candidates below is implemented. The codebase today uses only yfinance (active); `connectors/massive.py` and `connectors/fmp.py` exist but no task calls them. Finnhub and Marketaux are candidates, not requirements. The Phase 7 spike decides.
 
 Candidates (verify current terms, limits, coverage, and licensing before committing):
 
@@ -365,7 +401,7 @@ Candidates (verify current terms, limits, coverage, and licensing before committ
 | Fallback | yfinance | Unofficial; can rate-limit or ban; use only as fallback |
 | Paid upgrade path | Benzinga, Polygon/Massive, others | Only if free tiers fail the demo |
 
-Spike deliverables (Phase 1):
+Spike deliverables (Phase 7):
 1. Confirm TSX (`.TO`) coverage per provider for quotes, news, fundamentals, and earnings.
 2. Measure real latency and rate-limit behavior.
 3. Confirm licensing terms allow public display in a hosted demo.
@@ -493,18 +529,79 @@ Controls:
 - Model routing by step: cheap model for extraction and classification, stronger model for synthesis.
 - Per-brief token budgets and the global spend cap.
 - Precomputed, cached sample briefs for demo visitors so the demo works even if quotas are exhausted.
+- **Budget layers [PROPOSED values; tune after measuring cost per brief]:**
+  1. Provider side (hard backstop): a spending limit or prepaid balance of $20 per month, with auto top-up off.
+  2. App monthly cap: about $18. At the cap, the app switches to free models with a visible warning (section 12.3).
+  3. App daily cap: about $1, so one bad day cannot burn the month.
+  4. Tiers and modes: at 60% of a cap, log and alert the owner; at 80%, soft degrade (cheaper standard model, cached results first for repeat tickers, fewer personas if needed); at 100%, switch to the **free tier** and warn the user (DEGRADED mode); if free capacity is also exhausted, serve cached results only (CACHE_ONLY mode).
+  5. Per-visitor and per-IP limits on briefs.
+- API responses carry `llm_mode` (`normal`, `degraded`, `cache_only`) and `degraded_reason`. The frontend shows a visible warning in the last two modes, and outputs produced in degraded mode are labelled.
+- The existing default daily cap in the code is $10, which is incompatible with this budget. Phase 1 replaces it through settings; Phase 3 implements the monthly cap and tiers.
+- LLM calls stay off the polling path. They run only for user-requested briefs and gated opportunities, never for every data refresh.
+- **Cache and single-flight:** cache briefs by (ticker, data version) with a short TTL, and let concurrent requests for the same ticker share one run, so 100 visitors asking about the same stock cost one brief.
+
+### 11.7 Scalability and production standard [DECIDED]
+
+Design target: correct and scalable by design, with simple infrastructure.
+
+- **Stateless API.** No per-user state in process memory; state lives in Postgres and Redis, so any number of API replicas can run.
+- **Queue-backed workers.** Celery workers scale horizontally. Tasks are idempotent and retry-safe. Concurrency limits per provider and per model protect rate limits.
+- **Cache and single-flight** (section 11.6), so cost and load scale with distinct tickers, not with visitors.
+- **Rate limits and backpressure.** Per-visitor, per-IP, and global limits, plus a bounded queue that answers "busy, try again shortly" instead of timing out.
+- **Access control.** The demo link carries an invite token or passcode (no user accounts needed), pages are `noindex`, and tokens can be revoked. This keeps bots and forwarded links from spending the budget.
+- **Graceful degradation.** Provider or model failure, budget exhaustion, or an overloaded queue produces a clear partial or cached result, never a blank error.
+- **Configuration through environment; secrets never in code.** The same container images run in dev and prod.
+- **Operability.** Health and readiness endpoints, structured logs, traces, metrics, and alerts on budget, error rate, and queue depth, plus a short runbook in `docs/`.
+- **Delivery.** CI on every push, reproducible builds, safe automatic migrations, one-command local setup.
+- **Proof, not claims.** A load test (targets set in Phase 15, for example many concurrent viewers of cached briefs and a few concurrent cold briefs within budget) and failure-injection tests (provider down, Redis restart, model retired).
+- **Kept simple on purpose.** One small host or a managed container service with managed Postgres and Redis is enough. No Kubernetes, multi-region, or service mesh. The scaling path (more replicas, managed queue, read replicas, CDN) is documented in `docs/` instead of built. Explaining that trade-off is part of the interview story.
 
 ---
 
-## 12. Model strategy [PROPOSED]
+## 12. Model strategy and free-tier fallback
 
-- Current state: one env-configured model (`AGENT_PROVIDER`, `AGENT_MODEL`) serves all personas. That is simple but fragile; routing by step is the target.
-- Budget is small. Avoid the most expensive frontier models. Free is welcome if good; paying a little for a better or reasoning model is acceptable.
-- Route by step through a gateway layer (LiteLLM or OpenRouter, or keep the existing wrapper and extend it): cheap models for quarantine extraction and summaries; a stronger but inexpensive model for persona reasoning and the explainer.
-- Maintain a **fallback chain** across at least two providers. Do not depend on a single free model; free tiers can be capped, change terms, or disappear, and some may train on prompts.
-- Do not send private user data (for example future portfolio data) to providers that train on inputs.
-- Use the model-comparison eval to choose and to publish a cost, quality, latency table in the README.
-- Optional "bring your own key" mode for visitors to protect the owner's budget.
+### 12.1 Ground rules [DECIDED]
+- The architecture is independent of budget. Model ids, prices, and caps are configuration, never code.
+- The owner's current cap is **$20 per month**, enforced twice: by the app and by a limit set in the provider dashboard (section 11.6). Raising the cap later is an env change and nothing more.
+- **When the budget is exhausted, the app switches to free models and warns the user.** It does not silently stop and it does not keep spending.
+- Cheaper and free models (DeepSeek and other strong open-weight models) are welcome. Quality is judged by evals, not by price or brand.
+- Do not send private user data (for example future portfolio data) to free-tier models or to providers that train on inputs.
+
+### 12.2 Model tiers [PROPOSED]
+Each role (persona, extractor, explainer, summarizer) resolves to a tier, and each tier has an ordered fallback chain across at least two providers.
+
+| Tier | Purpose | Examples (verify at the time) |
+|---|---|---|
+| premium (optional) | Highest quality for the explainer or final synthesis | A stronger paid model, only if evals justify it |
+| standard | Default paid lane: low cost, reliable JSON output, tool calling | DeepSeek V4 Flash or Pro class; other low-cost open-weight models |
+| free | Degraded lane and emergency fallback | OpenRouter `:free` models; other free tiers |
+
+Config holds, per model: id, provider, price (cache-hit input, cache-miss input, output; peak and off-peak where the provider uses them), capabilities (tool calling, JSON mode, context size), and data-use policy.
+
+### 12.3 Modes [PROPOSED, built in Phase 3]
+- **NORMAL:** standard (and premium, if used) tiers.
+- **DEGRADED:** free tier. Entered at 100% of the monthly cap, on repeated provider quota errors, or manually. The API reports `llm_mode` and `degraded_reason`, and the frontend shows a visible warning.
+- **CACHE_ONLY:** the last cached brief is served with its "as of" time when free capacity is also exhausted.
+- A manual kill switch overrides everything.
+- Spend is recorded from provider usage fields (including cache hit and miss, and peak and off-peak) in Redis plus a monthly ledger in Postgres. The app cap sits below the provider-side limit, so the app degrades gracefully before a provider cuts the key.
+- Evals (Phase 14) include the free tier, so degraded-mode quality is measured and documented.
+- Optional "bring your own key" mode for visitors.
+
+### 12.4 Facts to design around [checked November 2026; re-verify before relying]
+- DeepSeek's V4 line is among the cheapest strong options, but its prices are volatile: they were cut, then raised with peak and off-peak pricing in late 2026. Billing is prepaid, which acts as a natural hard cap. Keep prices in config.
+- OpenRouter `:free` models are limited to 20 requests per minute and 50 per day, or 1,000 per day after $10 of lifetime credit purchases. Free ids rotate out without notice, and some free providers may train on prompts. The free lane is a fallback lane, not a core lane: one brief uses several calls, so an unfunded account supports only a few briefs per day.
+- Rough cost expectation: on the order of a cent or a few cents per brief on a Flash-class model (assumes tens of thousands of input tokens and several thousand output tokens, more with reasoning models). This is an estimate. Measure the real cost per brief in Phases 14 and 15 and replace it.
+
+### 12.5 When we decide the models
+The final models are chosen late from eval data, but the app is made model-agnostic early.
+- Now: keep the current dev default (a free OpenRouter model) with a cheap paid fallback. Do not tune prompts to one model.
+- Phase 1: LLM settings live in `app/core/config.py` and `app/core/llm_config.py` (tiers, per-model prices and capabilities, fallback chains, per-role overrides, budget caps). Overrides stay unused until those roles exist.
+- Phase 3: fallback chains, the budget governor, and the modes above.
+- Phase 13: the Move Explainer needs reliable tool calling. Verify that candidate models support it before building on one.
+- Phase 14: shortlist 4 to 5 candidates (with a fresh price and rate-limit check) and compare quality, cost, and latency on the eval sets, including free models. Choose routing from the data.
+- Phase 18: lock production routing, fallback chains, and caps.
+
+**Selection criteria:** valid structured-JSON rate, tool-calling support, price per million tokens, rate limits under concurrency, context window, data-use policy (no training on prompts), and uptime.
 
 ---
 
@@ -514,11 +611,11 @@ Controls:
 
 ### Milestone A: Foundation
 
-**Phase 1: Repo hygiene and configuration.** Put docs in place (AGENTS.md and PROJECT_CONTEXT.md at the root; the guide and archived planning docs under `docs/`); add `.env.example`; create a central settings module (pydantic-settings); remove the four duplicated watchlist defaults; fix stale docstrings. Exit: one config source; app boots with docker compose; no behavior change.
+**Phase 1: Repo hygiene and configuration.** Docs are already placed (AGENTS.md and PROJECT_CONTEXT.md at the root, old planning docs in `docs/archive/`). Remaining: move `HEDGEFUND_AI_PROJECT_GUIDE.md` into `docs/`; delete the stray empty root `package-lock.json`; move `frontend/broll/` (marketing video assets, not part of the app) to `docs/assets/broll/`; add `.env.example` and confirm `.env` stays git-ignored; create a central settings module (`app/core/config.py`, pydantic-settings) that also holds the LLM settings (standard and free model tiers, per-model prices and capabilities, fallback chains, optional per-role overrides) and the budget caps (monthly and daily, replacing the current $10/day default); remove the six duplicated watchlist defaults; fix stale docstrings (for example "7 personas", "five agents"). No logic changes. Exit: one config source; app boots with docker compose; behavior unchanged.
 
 **Phase 2: Test and CI scaffolding.** pytest, ruff, mypy (lenient), GitHub Actions. Characterization unit tests for the deterministic core: five detectors (with fixtures or a fake DB), scorer, quality gate, partitioner, committee, variance, asymmetric, CIO, spend tracker. Exit: CI green; core covered.
 
-**Phase 3: Pipeline reliability.** Fan-in timeout and partial-committee fallback, idempotency for duplicate opportunities, safer queue consumer, retry and error events, `/health` and readiness, parameterized news keyword SQL. Exit: a failed persona no longer blocks results; tests prove it.
+**Phase 3: Pipeline reliability.** Fan-in timeout and partial-committee fallback, idempotency for duplicate opportunities, safer queue consumer, an env-driven LLM model fallback chain (primary, then fallback), the budget governor (monthly and daily caps, soft degrade at 80%, automatic switch to the free tier with a user-visible warning at 100%, cache-only if free capacity is also gone, and `llm_mode` in API responses; see sections 11.6 and 12.3), retry and error events, `/health` and readiness, parameterized news keyword SQL. Also split `tasks/analyse_opportunity.py` (about 650 lines mixing model routing, DB context building, the persona task, fan-in, the committee run, and the queue consumer) into focused modules and keep Celery tasks thin. Do the split only now, because Phase 2 tests exist to protect it. Exit: a failed persona no longer blocks results; tests prove it.
 
 ### Milestone B: Product shape
 
@@ -550,13 +647,13 @@ Controls:
 
 ### Milestone E: Production and polish
 
-**Phase 15: Observability and hardening.** Tracing, metrics, rate limiting, per-brief and global budgets, kill switch, load test at demo scale. Exit: stable under failure injection.
+**Phase 15: Observability and hardening.** Tracing, metrics, alerts, rate limiting and backpressure, access gate (invite token, `noindex`), brief cache with single-flight, per-brief and global budgets, kill switch, load and failure-injection tests (section 11.7), and a short runbook. Exit: stable under failure injection; load test results recorded.
 
 **Phase 16: Optional features (chosen later).** What-changed memory, verdict scoreboard, watchlist-level explanation, daily digest to the owner's own email, read-only portfolio import, Ask agent. Each is its own mini-phase.
 
-**Phase 17: Frontend redesign.** Only after the backend is done. 2 to 3 prompts: foundation and API client; Ticker Brief and Move Explainer views with freshness notices; polish, accessibility, and demo mode. The framework decision (Vite vs Next.js) is made at the start.
+**Phase 17: Frontend redesign.** Only after the backend is done. 2 to 3 prompts: foundation and API client; Ticker Brief and Move Explainer views with freshness notices; polish, accessibility, demo mode, and visible warnings for degraded LLM mode and data delays. The framework decision (Vite vs Next.js) is made at the start.
 
-**Phase 18: Deploy and demo hardening.** Hosting, secrets, cached sample briefs, README with architecture and eval results, a short demo video, and a pass over résumé and LinkedIn wording so every claim matches what the code does.
+**Phase 18: Deploy and demo hardening.** Hosting, secrets, the provider-side $20 monthly spending limit (auto top-up off), cached sample briefs, README with architecture and eval results, a short demo video, and a pass over résumé and LinkedIn wording so every claim matches what the code does.
 
 ---
 
@@ -564,13 +661,15 @@ Controls:
 
 | Item | Status |
 |---|---|
-| Primary and fallback providers per data type | [OPEN] Phase 1 spike |
+| Primary and fallback providers per data type | [OPEN] Phase 7 spike |
 | TSX data coverage and freshness on free tiers | [OPEN] likely delayed; confirm |
 | Licensing for public display of market data | [OPEN] confirm per provider |
 | Final persona set | [DECIDED] Buffett, Cohen, Soros, Ackman |
 | Reframe or remove CIO allocation and INVEST output | [PROPOSED] for public mode |
-| Hosting and budget for the public demo | [OPEN] |
-| Frontend framework (stay on Vite or move to Next.js) | [OPEN] decide at Phase 7 |
+| Hosting for the public demo | [OPEN] |
+| Monthly LLM budget | [DECIDED] $20 per month, configurable; the owner also sets a hard limit in the provider dashboard |
+| Free-model lane | Risk: tiny quotas and rotating models; fallback lane only |
+| Frontend framework (stay on Vite or move to Next.js) | [OPEN] decide at Phase 17 |
 | Regulatory check on analysis framing in Canada | [OPEN] get a quick professional opinion before broad launch |
 | Free-model reliability | Risk: use fallback chain and cached samples |
 | yfinance fragility | Risk: demote to fallback |
@@ -581,8 +680,8 @@ Controls:
 ## 15. Frontend (deferred)
 
 - Current: Vite + React 19 + TypeScript + Tailwind + shadcn/ui + React Flow, SSE hook (`usePipelineSSE`), Zustand-style store (`pipelineStore`), components for graph, feed, output, inspect.
-- Framework: **[OPEN]**. Default is to stay on Vite + React (a static SPA talking directly to FastAPI: simplest to host, and it works well with SSE). Moving to Next.js is optional and should be decided at the start of Phase 7, not before. If chosen, keep Next.js as a thin UI layer and keep FastAPI as the only backend.
-- Plan: redesign after the backend is complete (Phase 7). Until then, avoid changes except minimal fixes to keep it compiling after API changes.
+- Framework: **[OPEN]**. Default is to stay on Vite + React (a static SPA talking directly to FastAPI: simplest to host, and it works well with SSE). Moving to Next.js is optional and should be decided at the start of Phase 17, not before. If chosen, keep Next.js as a thin UI layer and keep FastAPI as the only backend.
+- Plan: redesign after the backend is complete (Phase 17). Until then, avoid changes except minimal fixes to keep it compiling after API changes.
 - Requirements for the redesign: ticker input, Ticker Brief view, Move Explainer view with evidence links, committee view for 4 personas, data freshness indicators and delays, disclaimers, a safe demo mode.
 
 ---

@@ -1,10 +1,10 @@
-import os
-
 from sqlalchemy import create_engine
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
-DATABASE_URL = os.environ["DATABASE_URL"]
+from app.core.config import get_settings
+
+DATABASE_URL = get_settings().database_url.get_secret_value()
 
 # Async engine for FastAPI/async code.
 engine = create_async_engine(

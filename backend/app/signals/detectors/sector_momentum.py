@@ -5,18 +5,16 @@ return by SECTOR_MOMENTUM_THRESHOLD, None otherwise.
 """
 from __future__ import annotations
 
-import json
-import os
 import statistics
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-SECTOR_MAP: dict[str, str] = json.loads(os.environ.get("SECTOR_MAP", "{}"))
-SECTOR_MOMENTUM_THRESHOLD = float(
-    os.environ.get("SECTOR_MOMENTUM_THRESHOLD", "0.02")
-)
-SECTOR_MIN_COVERAGE = float(os.environ.get("SECTOR_MIN_COVERAGE", "0.6"))
+from app.core.config import get_settings
+
+SECTOR_MAP: dict[str, str] = get_settings().sector_map
+SECTOR_MOMENTUM_THRESHOLD = get_settings().sector_momentum_threshold
+SECTOR_MIN_COVERAGE = get_settings().sector_min_coverage
 
 RETURN_5D_SQL = text(
     """

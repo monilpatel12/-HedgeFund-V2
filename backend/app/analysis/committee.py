@@ -1,6 +1,6 @@
 """Committee aggregation with context-weighted voting and regime detection.
 
-The committee aggregates seven agent verdicts into a single CommitteeReport by:
+The committee aggregates all persona verdicts into a single CommitteeReport by:
 1. Detecting the market regime (macro / fundamental / momentum / chaos / default).
 2. Applying regime-specific influence weights to each persona's conviction.
 3. Computing a weighted conviction score.
@@ -195,7 +195,7 @@ def aggregate_committee(
     opportunity: dict,
     asymmetric_result: dict,
 ) -> CommitteeReport:
-    """Aggregate seven agent verdicts into a CommitteeReport.
+    """Aggregate all persona verdicts into a CommitteeReport.
 
     Steps:
     1. Detect regime from opportunity signals.
@@ -218,7 +218,7 @@ def aggregate_committee(
 
     Args:
         opportunity_id: Compound key ``ticker:detected_at``.
-        verdicts: List of seven AgentVerdict objects.
+        verdicts: List of AgentVerdict objects, one per configured persona.
         opportunity: Raw opportunity dict for regime detection.
         asymmetric_result: Output from evaluate_asymmetric().
 

@@ -11,7 +11,6 @@ Confidence: MEDIUM — endpoint paths marked "verify against live docs" below.
 from __future__ import annotations
 
 import logging
-import os
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
@@ -19,6 +18,7 @@ import httpx
 from tenacity import retry, stop_after_attempt, wait_exponential
 
 from app.connectors.base import DataConnector
+from app.core.config import get_settings
 from app.schemas.financial import FinancialSnapshot
 
 logger = logging.getLogger(__name__)
@@ -40,7 +40,10 @@ class FMPConnector(DataConnector):
     """Concrete connector for the Financial Modeling Prep data feed."""
 
     def __init__(self) -> None:
-        self.api_key = os.environ["FMP_API_KEY"]
+        key = get_settings().fmp_api_key
+        if key is None:
+            raise KeyError("FMP_API_KEY is not set")
+        self.api_key = key.get_secret_value()
         self._client = httpx.Client(
             base_url=_BASE_URL,
             timeout=30.0,

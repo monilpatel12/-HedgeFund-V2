@@ -6,12 +6,12 @@ GET  /api/v1/pipeline/status — check pipeline health
 from __future__ import annotations
 
 import logging
-import os
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import delete, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.db.deps import get_session
 from app.db.models import AgentVerdictRecord, CIODecisionRecord, DetectedSignal
 from app.tasks.celery_app import app as celery_app
@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/pipeline", tags=["pipeline"])
 
-_REDIS_URL = os.environ.get("REDIS_URL", "redis://redis:6379/0")
+_REDIS_URL = get_settings().redis_url
 
 
 @router.post("/run")

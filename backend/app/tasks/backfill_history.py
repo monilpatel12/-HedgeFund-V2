@@ -8,12 +8,12 @@ OHLCV data via yfinance to give signal detectors an immediate baseline.
 from __future__ import annotations
 
 import logging
-import os
 from datetime import date, timedelta
 
 from sqlalchemy import func, select
 
 from app.connectors.yfinance_connector import YFinanceConnector
+from app.core.config import get_settings
 from app.db.engine import SyncSessionLocal
 from app.db.models import PriceOHLCV
 
@@ -23,13 +23,10 @@ logger = logging.getLogger(__name__)
 MIN_BARS_REQUIRED = 30  # Minimum bars needed per ticker before backfill triggers
 BACKFILL_DAYS = 60  # Days of history to fetch
 
-_DEFAULT_WATCHLIST = "SMR,OKLO,LEU,NNE,VST,IONQ,RGTI,QUBT,PLTR,RKLB,SMCI,VRT,CRSP,FSLR,CCJ,LUNR,ANET,NBIS,HIMS,KULR"
-
 
 def _parse_watchlist() -> list[str]:
-    """Parse watchlist from environment variable."""
-    raw = os.environ.get("WATCHLIST", _DEFAULT_WATCHLIST)
-    return [t.strip() for t in raw.split(",") if t.strip()]
+    """Return the configured watchlist (WATCHLIST)."""
+    return get_settings().watchlist
 
 
 def check_needs_backfill() -> tuple[bool, dict[str, int]]:

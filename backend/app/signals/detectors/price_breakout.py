@@ -4,12 +4,12 @@ Returns a signal dict on a 20-day high/low breakout or gap move, None otherwise.
 """
 from __future__ import annotations
 
-import os
-
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-GAP_THRESHOLD = float(os.environ.get("GAP_THRESHOLD", "0.03"))
+from app.core.config import get_settings
+
+GAP_THRESHOLD = get_settings().gap_threshold
 
 PRICE_BREAKOUT_SQL = text(
     """

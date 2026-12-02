@@ -5,13 +5,13 @@ window (default 30 days), None otherwise.
 """
 from __future__ import annotations
 
-import os
-
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-MIN_INSIDER_CLUSTER_SIZE = int(os.environ.get("MIN_INSIDER_CLUSTER_SIZE", "2"))
-INSIDER_CLUSTER_WINDOW_DAYS = int(os.environ.get("INSIDER_CLUSTER_WINDOW_DAYS", "30"))
+from app.core.config import get_settings
+
+MIN_INSIDER_CLUSTER_SIZE = get_settings().min_insider_cluster_size
+INSIDER_CLUSTER_WINDOW_DAYS = get_settings().insider_cluster_window_days
 
 # NOTE: INTERVAL cannot use a bind parameter directly in PostgreSQL.
 # window_days is injected as an f-string literal; min_insiders uses a bind param.

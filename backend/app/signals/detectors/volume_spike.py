@@ -5,12 +5,12 @@ VOLUME_ZSCORE_THRESHOLD (default 2.0), None otherwise.
 """
 from __future__ import annotations
 
-import os
-
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-VOLUME_ZSCORE_THRESHOLD = float(os.environ.get("VOLUME_ZSCORE_THRESHOLD", "2.0"))
+from app.core.config import get_settings
+
+VOLUME_ZSCORE_THRESHOLD = get_settings().volume_zscore_threshold
 
 VOLUME_SPIKE_SQL = text(
     """

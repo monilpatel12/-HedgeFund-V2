@@ -2,11 +2,11 @@
 
 Architecture:
   consume_queue  -- Long-running Celery task; BLPOP-blocks on opportunity_queue.
-  fan_out        -- Dispatches 7 run_persona_agent tasks in parallel (one per persona).
+  fan_out        -- Dispatches one run_persona_agent task per persona, in parallel.
                    Also stores the full opportunity dict in Redis for run_committee.
   run_persona_agent -- Invokes PERSONA_GRAPH, persists verdict to Redis hash,
                        increments atomic counter, publishes events.
-  run_committee  -- Triggered by last completing agent (counter == 7); runs the full
+  run_committee  -- Triggered by last completing agent (counter == AGENT_COUNT); runs the full
                     pipeline: asymmetric scoring → committee aggregation → CIO decision
                     → DB persist → events → Redis cleanup.
 
@@ -18,7 +18,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 from datetime import datetime, timezone
 from typing import Any
 
@@ -27,13 +26,14 @@ import redis
 from app.agents.graph import PERSONA_GRAPH
 from app.agents.schemas import AgentVerdict
 from app.connectors.macro_connector import MacroConnector
+from app.core.config import get_settings
 from app.events.publisher import publish_event
 from app.signals.queue import OPP_QUEUE_KEY
 from app.tasks.celery_app import app
 
 logger = logging.getLogger(__name__)
 
-_REDIS_URL = os.environ.get("REDIS_URL", "redis://redis:6379/0")
+_REDIS_URL = get_settings().redis_url
 
 AGENTS = ["buffett", "munger", "ackman", "cohen", "dalio", "soros", "druckenmiller"]
 AGENT_COUNT = len(AGENTS)
@@ -56,10 +56,8 @@ VERDICT_TTL = 86400  # 24 hours
 #
 # To route one persona differently, override its entry in PERSONA_MODEL_MAP
 # after the comprehension below.
-AGENT_PROVIDER = os.environ.get("AGENT_PROVIDER", "openrouter")
-AGENT_MODEL = os.environ.get(
-    "AGENT_MODEL", "nvidia/nemotron-3-super-120b-a12b:free"
-)
+AGENT_PROVIDER = get_settings().agent_provider
+AGENT_MODEL = get_settings().agent_model
 
 PERSONA_MODEL_MAP: dict[str, tuple[str, str]] = {
     persona: (AGENT_PROVIDER, AGENT_MODEL) for persona in AGENTS
@@ -106,7 +104,7 @@ def _run_graph_sync(
     tests with nest_asyncio), it patches and retries.
 
     Args:
-        persona_name: One of the seven persona names.
+        persona_name: One of the persona names in AGENTS.
         data_context: Full opportunity dict; the graph's DataPartitioner filters
             per-persona before the LLM call.
         redis_url: Redis connection URL passed into the graph state.
@@ -164,7 +162,7 @@ def run_persona_agent(
 
     Args:
         opportunity_id: Compound key ``ticker:detected_at``.
-        persona_name: One of the 7 personas: buffett, munger, ackman, cohen, dalio, soros, druckenmiller.
+        persona_name: One of the configured personas (see AGENTS).
         data_context: Full opportunity payload from Phase 2 queue.
     """
     # Look up provider and model for this persona
@@ -479,7 +477,7 @@ def consume_queue(self) -> None:
     bind=True,
 )
 def run_committee(self, opportunity_id: str) -> None:
-    """Aggregate all five agent verdicts and produce a CIO decision.
+    """Aggregate all persona verdicts and produce a CIO decision.
 
     Full pipeline (Plan 03-03):
     1. Load verdicts from Redis hash.

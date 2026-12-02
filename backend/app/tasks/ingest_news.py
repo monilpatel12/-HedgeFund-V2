@@ -6,18 +6,16 @@ Deduplicates by headline before insert to avoid duplicate rows.
 from __future__ import annotations
 
 import logging
-import os
 from datetime import datetime, timezone
 
 from app.connectors.yfinance_connector import YFinanceConnector
+from app.core.config import get_settings
 from app.db.engine import SyncSessionLocal
 from app.db.models import NewsItem
 from app.schemas.financial import FinancialSnapshot
 from app.tasks.celery_app import app
 
 logger = logging.getLogger(__name__)
-
-_DEFAULT_WATCHLIST = "SMR,OKLO,LEU,NNE,VST,IONQ,RGTI,QUBT,PLTR,RKLB,SMCI,VRT,CRSP,FSLR,CCJ,LUNR,ANET,NBIS,HIMS,KULR"
 
 
 def _dedup(snapshots: list[FinancialSnapshot]) -> list[FinancialSnapshot]:
@@ -37,8 +35,7 @@ def _dedup(snapshots: list[FinancialSnapshot]) -> list[FinancialSnapshot]:
 @app.task(name="app.tasks.ingest_news.run", bind=True, max_retries=3)
 def run(self: object) -> dict:
     """Fetch news for every WATCHLIST ticker from yfinance, deduplicate, and persist."""
-    watchlist_raw = os.environ.get("WATCHLIST", _DEFAULT_WATCHLIST)
-    tickers = [t.strip() for t in watchlist_raw.split(",") if t.strip()]
+    tickers = get_settings().watchlist
 
     connector = YFinanceConnector()
     total_inserted = 0

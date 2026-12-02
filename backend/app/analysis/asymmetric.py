@@ -5,7 +5,7 @@ opportunity — one where the potential upside (5x-10x) dramatically outweighs t
 downside. This is distinct from a plain BUY signal: an asymmetric opportunity
 requires both consensus (>=3 BUY votes) and high average conviction (>=70).
 
-Used by run_committee in analyse_opportunity.py after all five agent verdicts arrive.
+Used by run_committee in analyse_opportunity.py after all persona verdicts arrive.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ def evaluate_asymmetric(verdicts: list[AgentVerdict], opportunity: dict) -> dict
     - risk_flags: deduplicated risks across all verdicts.
 
     Args:
-        verdicts: List of AgentVerdict objects from the five personas.
+        verdicts: List of AgentVerdict objects from the configured personas.
         opportunity: Raw opportunity dict (used for logging context only).
 
     Returns:

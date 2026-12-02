@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from datetime import datetime, timezone
 
 import redis
 
+from app.core.config import get_settings
 from app.db.engine import SyncSessionLocal
 from app.db.models import DetectedSignal
 from app.signals.detectors.insider_cluster import detect_insider_cluster
@@ -27,13 +27,12 @@ from app.tasks.celery_app import app
 
 logger = logging.getLogger(__name__)
 
-_REDIS_URL = os.environ.get("REDIS_URL", "redis://redis:6379/0")
+_REDIS_URL = get_settings().redis_url
 _INSTRUMENTATION_TTL = 3600  # 1 hour
 
 
 def _parse_watchlist() -> list[str]:
-    raw = os.environ.get("WATCHLIST", "SMR,OKLO,LEU,NNE,VST,IONQ,RGTI,QUBT,PLTR,RKLB,SMCI,VRT,CRSP,FSLR,CCJ,LUNR,ANET,NBIS,HIMS,KULR")
-    return [t.strip() for t in raw.split(",") if t.strip()]
+    return get_settings().watchlist
 
 
 @app.task(name="app.tasks.scan_market.run", bind=True, max_retries=2)

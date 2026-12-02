@@ -6,14 +6,13 @@ Phase 3 agents consume from OPP_QUEUE_KEY via BLPOP. Dedup key is per-ticker
 from __future__ import annotations
 
 import json
-import os
 
 import redis
 
-_REDIS_URL = os.environ.get("REDIS_URL", "redis://redis:6379/0")
-_DEDUP_TTL_SECONDS = int(
-    os.environ.get("OPPORTUNITY_DEDUP_TTL_SECONDS", "3600")
-)
+from app.core.config import get_settings
+
+_REDIS_URL = get_settings().redis_url
+_DEDUP_TTL_SECONDS = get_settings().opportunity_dedup_ttl_seconds
 
 OPP_QUEUE_KEY = "opportunity_queue"
 

@@ -3,17 +3,15 @@
 from __future__ import annotations
 
 import logging
-import os
 from datetime import date, timedelta
 
 from app.connectors.yfinance_connector import YFinanceConnector
+from app.core.config import get_settings
 from app.db.engine import SyncSessionLocal
 from app.db.models import PriceOHLCV
 from app.tasks.celery_app import app
 
 logger = logging.getLogger(__name__)
-
-_DEFAULT_WATCHLIST = "SMR,OKLO,LEU,NNE,VST,IONQ,RGTI,QUBT,PLTR,RKLB,SMCI,VRT,CRSP,FSLR,CCJ,LUNR,ANET,NBIS,HIMS,KULR"
 
 
 @app.task(name="app.tasks.ingest_price.run", bind=True, max_retries=3)
@@ -23,8 +21,7 @@ def run(self: object, days_back: int = 1) -> dict:
     Args:
         days_back: Number of days of history to fetch (default 1 = yesterday only).
     """
-    watchlist_raw = os.environ.get("WATCHLIST", _DEFAULT_WATCHLIST)
-    tickers = [t.strip() for t in watchlist_raw.split(",") if t.strip()]
+    tickers = get_settings().watchlist
 
     today = date.today()
     yesterday = today - timedelta(days=days_back)

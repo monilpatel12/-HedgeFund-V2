@@ -17,70 +17,13 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
+from app.core.config import get_settings
+from app.core.llm_config import MODEL_CATALOG, get_model_price
+
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Pricing table (USD per million tokens)
-# DeepSeek bills different rates at peak and off-peak hours; the peak rate is
-# listed here so the daily ceiling is never under-counted.
-# ---------------------------------------------------------------------------
-COST_PER_MTOK: dict[str, dict[str, float]] = {
-    # Zero-cost OpenRouter variants. Listed explicitly rather than left to the
-    # unpriced fallback so they resolve to a real $0.00 instead of a warning.
-    # These are rate limited per account, not per model - see the free tier
-    # request caps in OpenRouter's rate limit docs.
-    "nvidia/nemotron-3-super-120b-a12b:free": {
-        "input": 0.0,
-        "output": 0.0,
-    },
-    "dots-studio/dots-3-note-preview:free": {
-        "input": 0.0,
-        "output": 0.0,
-    },
-    "inclusionai/ling-3.0-flash-fin:free": {
-        "input": 0.0,
-        "output": 0.0,
-    },
-    "deepseek/deepseek-v4-flash-0731:free": {
-        "input": 0.0,
-        "output": 0.0,
-    },
-    # Paid equivalents of the two models above, if the free caps become limiting
-    "inclusionai/ling-3.0-flash-fin": {
-        "input": 0.06,
-        "output": 0.18,
-    },
-    # DeepSeek — api-docs.deepseek.com/quick_start/pricing
-    "deepseek-flash": {
-        "input": 0.30,    # $0.30 / M input tokens (cache miss, peak)
-        "output": 1.20,   # $1.20 / M output tokens (peak)
-    },
-    "deepseek-v4-pro": {
-        "input": 1.32,
-        "output": 3.96,
-    },
-    # OpenRouter — openrouter.ai/qwen/qwen3.6-plus
-    "qwen/qwen3.6-plus": {
-        "input": 0.325,
-        "output": 1.95,
-    },
-    "qwen/qwen3.6-plus-preview": {
-        "input": 0.325,
-        "output": 1.95,
-    },
-    # OpenAI
-    "gpt-4o": {
-        "input": 2.50,    # $2.50 / M input tokens
-        "output": 10.00,  # $10.00 / M output tokens
-    },
-    "gpt-4o-mini": {
-        "input": 0.15,    # $0.15 / M input tokens
-        "output": 0.60,   # $0.60 / M output tokens
-    },
-}
-
-# Default daily spend ceiling in USD
-DEFAULT_DAILY_LIMIT_USD: float = 10.0
+# Default daily spend ceiling in USD (LLM_DAILY_CAP_USD)
+DEFAULT_DAILY_LIMIT_USD: float = get_settings().llm_daily_cap_usd
 
 # Redis key TTL: 25 hours ensures cleanup while surviving a brief clock drift
 _KEY_TTL_SECONDS = 25 * 3600
@@ -102,23 +45,25 @@ def calculate_call_cost(model: str, input_tokens: int, output_tokens: int) -> fl
     protecting against it; the warning below is the signal to add it.
 
     Args:
-        model: Model identifier, ideally present in ``COST_PER_MTOK``.
+        model: Model identifier, ideally priced in ``MODEL_CATALOG``
+            (``app/core/llm_config.py``).
         input_tokens: Number of input tokens consumed.
         output_tokens: Number of output tokens generated.
 
     Returns:
         Cost in USD as a float, or 0.0 if *model* has no pricing entry.
     """
-    pricing = COST_PER_MTOK.get(model)
-    if pricing is None:
+    price = get_model_price(model)
+    if price is None:
         logger.warning(
             "Model '%s' not in pricing table - recording $0.00 for this call "
             "and leaving it out of the daily budget. Known models: %s",
             model,
-            sorted(COST_PER_MTOK),
+            sorted(MODEL_CATALOG),
         )
         return 0.0
-    return (input_tokens * pricing["input"] + output_tokens * pricing["output"]) / 1_000_000
+    # Single input rate: the cache-miss price (the only input price recorded so far).
+    return (input_tokens * price.input_cache_miss + output_tokens * price.output) / 1_000_000
 
 
 class SpendTracker:

@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from typing import Any, Literal
 
 from openai import AsyncOpenAI
@@ -21,6 +20,7 @@ from openai import AsyncOpenAI
 from app.agents.loader import PersonaLoader
 from app.agents.partitioner import DataPartitioner
 from app.agents.schemas import AgentVerdict
+from app.core.config import get_settings
 from app.llm.exceptions import BudgetExceededError, LLMCallError
 from app.llm.spend_tracker import (
     DEFAULT_DAILY_LIMIT_USD,
@@ -60,10 +60,8 @@ ProviderType = Literal["deepseek", "openrouter"]
 
 # Reads the same environment overrides as app/tasks/analyse_opportunity.py so
 # the two cannot drift apart when a free model slug is retired.
-DEFAULT_MODEL = os.environ.get(
-    "AGENT_MODEL", "nvidia/nemotron-3-super-120b-a12b:free"
-)
-DEFAULT_PROVIDER: ProviderType = os.environ.get("AGENT_PROVIDER", "openrouter")  # type: ignore[assignment]
+DEFAULT_MODEL = get_settings().agent_model
+DEFAULT_PROVIDER: ProviderType = get_settings().agent_provider
 
 # Provider API configurations
 PROVIDER_CONFIG: dict[str, dict[str, str]] = {
@@ -84,7 +82,7 @@ def _get_client(provider: ProviderType) -> AsyncOpenAI:
     if not config:
         raise ValueError(f"Unknown provider: {provider}")
     
-    api_key = os.environ.get(config["api_key_env"])
+    api_key = get_settings().api_key_for(provider)
     if not api_key:
         raise LLMCallError(
             f"API key not configured for provider {provider}: {config['api_key_env']} not set",

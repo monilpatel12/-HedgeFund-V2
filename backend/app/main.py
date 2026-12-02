@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import logging
-import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.core.config import get_settings
 from app.routers.pipeline import router as pipeline_router
 from app.routers.events import router as events_router
 from app.routers.opportunities import router as opportunities_router
@@ -30,7 +30,7 @@ def _check_api_keys() -> None:
             continue
 
         env_var = config["api_key_env"]
-        if os.environ.get(env_var):
+        if get_settings().api_key_for(provider):
             logger.info("[STARTUP] %s is configured", env_var)
         else:
             logger.error(

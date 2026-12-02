@@ -32,7 +32,7 @@ class AgentVerdict(BaseModel):
 
 
 class CommitteeReport(BaseModel):
-    """Aggregated report from all seven persona agents.
+    """Aggregated report from all persona agents.
 
     Built by the committee task in Plan 03-02 after all AgentVerdicts arrive.
     """

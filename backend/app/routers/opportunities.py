@@ -114,7 +114,7 @@ async def get_opportunity_detail(
 
     Includes:
     - The CIO decision (conviction score, allocation, verdict, full JSON)
-    - All five agent verdicts (persona, verdict, confidence, full JSON)
+    - All persona verdicts (persona, verdict, confidence, full JSON)
 
     Raises HTTP 404 if the opportunity_id is not found in the database.
     """
@@ -137,7 +137,7 @@ async def get_opportunity_detail(
         logger.warning("Failed to parse decision_json for opportunity %s", opportunity_id)
         decision_dict = {"raw": cio_row.decision_json}
 
-    # --- Agent verdicts (all 5 personas) ---
+    # --- Agent verdicts (all personas) ---
     verdicts_stmt = (
         select(AgentVerdictRecord)
         .where(AgentVerdictRecord.opportunity_id == opportunity_id)

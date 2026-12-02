@@ -10,16 +10,16 @@ This task is registered in celery_app.py's beat_schedule.
 from __future__ import annotations
 
 import logging
-import os
 
 import redis
 
 from app.connectors.macro_connector import MacroConnector
+from app.core.config import get_settings
 from app.tasks.celery_app import app
 
 logger = logging.getLogger(__name__)
 
-_REDIS_URL = os.environ.get("REDIS_URL", "redis://redis:6379/0")
+_REDIS_URL = get_settings().redis_url
 
 
 @app.task(name="app.tasks.ingest_macro.run", bind=True, max_retries=2)

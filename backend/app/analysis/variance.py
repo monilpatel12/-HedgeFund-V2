@@ -1,7 +1,7 @@
 """Inter-agent variance scoring for committee validity checks.
 
 Variance scoring prevents sycophantic consensus by rejecting committee rounds
-where all seven personas converged to nearly identical confidence scores. A low
+where all personas converged to nearly identical confidence scores. A low
 standard deviation indicates agents are not genuinely independent.
 
 MINIMUM_VARIANCE_THRESHOLD defaults to 8.0 confidence points (std dev). This
@@ -14,25 +14,24 @@ Threshold is configurable via the AGENT_VARIANCE_THRESHOLD environment variable.
 from __future__ import annotations
 
 import logging
-import os
 import statistics
 from typing import TYPE_CHECKING
+
+from app.core.config import get_settings
 
 if TYPE_CHECKING:
     from app.agents.schemas import AgentVerdict
 
 logger = logging.getLogger(__name__)
 
-MINIMUM_VARIANCE_THRESHOLD = float(
-    os.environ.get("AGENT_VARIANCE_THRESHOLD", "8.0")
-)
+MINIMUM_VARIANCE_THRESHOLD = get_settings().agent_variance_threshold
 
 
 def compute_variance_score(verdicts: list[AgentVerdict]) -> float:
     """Compute standard deviation of confidence scores across agent verdicts.
 
     Args:
-        verdicts: List of AgentVerdict objects from seven (or fewer) personas.
+        verdicts: List of AgentVerdict objects from the configured personas (or fewer).
 
     Returns:
         Standard deviation of confidence scores (float).
@@ -48,7 +47,7 @@ def is_committee_valid(verdicts: list[AgentVerdict]) -> bool:
     """Validate committee by checking variance is above minimum threshold.
 
     Args:
-        verdicts: List of AgentVerdict objects from the seven personas.
+        verdicts: List of AgentVerdict objects from the configured personas.
 
     Returns:
         True if variance >= MINIMUM_VARIANCE_THRESHOLD, False otherwise.

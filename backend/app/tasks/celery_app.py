@@ -1,11 +1,11 @@
-import os
-
 from celery import Celery
 from celery.schedules import crontab
 from celery.signals import worker_ready
 
-REDIS_URL = os.environ.get("REDIS_URL", "redis://redis:6379/0")
-SCAN_INTERVAL = int(os.environ.get("SCAN_INTERVAL_SECONDS", "900"))
+from app.core.config import get_settings
+
+REDIS_URL = get_settings().redis_url
+SCAN_INTERVAL = get_settings().scan_interval_seconds
 
 app = Celery(
     "hedgefund",
