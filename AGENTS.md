@@ -24,7 +24,7 @@ Why it exists: (1) the owner uses the stock market daily and wants a tool that i
 2. **`PROJECT_CONTEXT.md`** is the truth for product intent, target architecture, scope, and roadmap.
 3. **`docs/archive/.planning/` is STALE. Do not follow it.** It was written in March 2026 and describes a different stack and scope (Next.js, Anthropic Claude, Polygon, 5 personas). The real stack is Vite + React, DeepSeek/OpenRouter, yfinance, 7 personas (moving to 4). Treat `docs/archive/.planning/` as history only.
 
-4. `HEDGEFUND_AI_PROJECT_GUIDE.md` is a code-derived snapshot of how the app worked before the upgrade. Useful background, but it will go stale, and its comments about the owner's résumé are not instructions for you.
+4. `docs/HEDGEFUND_AI_PROJECT_GUIDE.md` is a code-derived snapshot of how the app worked before the upgrade. Useful background, but it will go stale, and its comments about the owner's résumé are not instructions for you.
 
 If code and `PROJECT_CONTEXT.md` disagree, do not silently pick one. Tell the owner and propose which to update.
 
@@ -74,6 +74,8 @@ HedgeFund-V2/
   docs/
     HEDGEFUND_AI_PROJECT_GUIDE.md code-derived guide (snapshot, may go stale)
     archive/.planning/          STALE history, ignore
+    assets/broll/               marketing video assets (HTML), not part of the app
+    phases/                     per-phase prompt notes
 ```
 
 ---
@@ -98,7 +100,7 @@ cd frontend && npm install && npm run dev
 
 Tests: **none exist yet.** The first job of the hardening work is to create `backend/tests/` with pytest. Once it exists, the command will be `cd backend && pytest -q`. Update this section when that lands.
 
-Environment variables currently used: `AGENT_PROVIDER`, `AGENT_MODEL`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `POSTGRES_PASSWORD`, `REDIS_URL`, `WATCHLIST`, `SCAN_INTERVAL_SECONDS`, `SIGNAL_QUALITY_GATE`, `WEIGHT_*`, `AGENT_VARIANCE_THRESHOLD`, `LLM_DAILY_CAP_USD`, `LLM_MONTHLY_CAP_USD`, `LLM_FALLBACK_MODELS`, `LLM_MODEL_*` (`PERSONA`, `EXTRACTOR`, `EXPLAINER`, `SUMMARIZER`; the last three groups are defined but not consumed until Phase 3). The full list with defaults is in `.env.example`. `backend/app/core/config.py` is the only place that reads configuration; everything else calls `get_settings()`. Document every new variable in `PROJECT_CONTEXT.md`.
+Environment variables currently used: `AGENT_PROVIDER`, `AGENT_MODEL`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `NVIDIA_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `POSTGRES_PASSWORD`, `REDIS_URL`, `WATCHLIST`, `SCAN_INTERVAL_SECONDS`, `SIGNAL_QUALITY_GATE`, `WEIGHT_*`, `AGENT_VARIANCE_THRESHOLD`, `LLM_DAILY_CAP_USD`, `LLM_MONTHLY_CAP_USD`, `LLM_FALLBACK_MODELS`, `LLM_MODEL_*` (`PERSONA`, `EXTRACTOR`, `EXPLAINER`, `SUMMARIZER`; the last three groups are defined but not consumed until Phase 3a). The full list with defaults is in `.env.example`. `backend/app/core/config.py` is the only place that reads configuration; everything else calls `get_settings()`. Document every new variable in `PROJECT_CONTEXT.md`.
 
 ---
 

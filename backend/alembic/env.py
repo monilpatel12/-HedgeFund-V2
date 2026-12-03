@@ -1,9 +1,9 @@
-import os
 from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
+from app.core.config import get_settings
 from app.db.models import Base
 
 # Alembic Config object
@@ -16,9 +16,9 @@ if config.config_file_name is not None:
 # Target metadata from models
 target_metadata = Base.metadata
 
-# Override sqlalchemy.url from environment variable
+# Override sqlalchemy.url from settings (DATABASE_URL)
 # Alembic runs synchronously, so replace asyncpg with psycopg2
-raw_url = os.environ["DATABASE_URL"]
+raw_url = get_settings().database_url.get_secret_value()
 sync_url = raw_url.replace("+asyncpg", "+psycopg2").replace(
     "timescaledb+", "postgresql+"
 )

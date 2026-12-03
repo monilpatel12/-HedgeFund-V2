@@ -9,9 +9,9 @@ This module must not import from the rest of the app package.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
-Provider = Literal["deepseek", "openrouter"]
+Provider = Literal["deepseek", "openrouter", "nvidia", "google", "groq"]
 Tier = Literal["premium", "standard", "free"]
 DataUse = Literal["may_train", "no_training", "unknown"]
 
@@ -28,6 +28,16 @@ class ModelPrice:
 
 
 @dataclass(frozen=True, kw_only=True)
+class RateLimits:
+    """Provider-side quota for one model. None means no limit is recorded, not unlimited."""
+
+    rpm: int | None = None  # requests per minute
+    rpd: int | None = None  # requests per day
+    tpm: int | None = None  # tokens per minute
+    tpd: int | None = None  # tokens per day
+
+
+@dataclass(frozen=True, kw_only=True)
 class ModelSpec:
     id: str
     # None: not served by a configured provider (no route in llm/wrapper.py).
@@ -39,6 +49,11 @@ class ModelSpec:
     supports_json_mode: bool | None = None
     context_window: int | None = None
     data_use: DataUse = "unknown"
+    rate_limits: RateLimits | None = None
+    retired: bool = False
+    note: str | None = None
+    # Extra keyword arguments merged into every chat.completions.create call for this model.
+    default_params: dict[str, Any] | None = None
 
 
 _MODELS: tuple[ModelSpec, ...] = (
@@ -51,6 +66,8 @@ _MODELS: tuple[ModelSpec, ...] = (
         provider="openrouter",
         tier="free",
         price=ModelPrice(input_cache_miss=0.0, output=0.0),
+        retired=True,
+        note="OpenRouter returns 404 'unavailable for free' (December 2026).",
     ),
     ModelSpec(
         id="dots-studio/dots-3-note-preview:free",
@@ -117,6 +134,84 @@ _MODELS: tuple[ModelSpec, ...] = (
         provider=None,
         tier=None,
         price=ModelPrice(input_cache_miss=0.15, output=0.60),
+    ),
+    ModelSpec(
+        id="deepseek-ai/deepseek-v4.1-flash",
+        provider="nvidia",
+        tier="free",
+        price=ModelPrice(input_cache_miss=0.0, output=0.0),
+        rate_limits=RateLimits(rpm=40),
+        retired=True,
+        note="NVIDIA returned 410 Gone (December 2026).",
+    ),
+    # Current provider chain (PROJECT_CONTEXT.md section 12), primary first.
+    # Limits are free-tier quotas from the owner's provider dashboards (December 2026);
+    # providers change them without notice, so re-check before relying on them.
+    # default_params follow NVIDIA's own request samples for each model.
+    ModelSpec(
+        id="moonshotai/kimi-k3.1-pro",
+        provider="nvidia",
+        tier="free",
+        price=ModelPrice(input_cache_miss=0.0, output=0.0),
+        rate_limits=RateLimits(rpm=40),
+        note="NVIDIA free trial endpoint; no token limit recorded.",
+        default_params={"reasoning_effort": "low"},
+    ),
+    ModelSpec(
+        id="nvidia/nemotron-3.5-super-vl-120b-a12b",
+        provider="nvidia",
+        tier="free",
+        price=ModelPrice(input_cache_miss=0.0, output=0.0),
+        rate_limits=RateLimits(rpm=40),
+        note="NVIDIA free trial endpoint; no token limit recorded.",
+        default_params={"extra_body": {"chat_template_kwargs": {"enable_thinking": True}}},
+    ),
+    ModelSpec(
+        id="minimaxai/minimax-m3.1-flash",
+        provider="nvidia",
+        tier="free",
+        price=ModelPrice(input_cache_miss=0.0, output=0.0),
+        rate_limits=RateLimits(rpm=40),
+        note="NVIDIA free trial endpoint; no token limit recorded.",
+    ),
+    # Google unpaid-quota terms: content may be used to improve Google products.
+    ModelSpec(
+        id="gemini-4-hydrogen",
+        provider="google",
+        tier="free",
+        price=ModelPrice(input_cache_miss=0.0, output=0.0),
+        data_use="may_train",
+        rate_limits=RateLimits(rpm=5, rpd=20, tpm=250_000),
+    ),
+    ModelSpec(
+        id="gemini-3.8-flash",
+        provider="google",
+        tier="free",
+        price=ModelPrice(input_cache_miss=0.0, output=0.0),
+        data_use="may_train",
+        rate_limits=RateLimits(rpm=5, rpd=20, tpm=250_000),
+    ),
+    ModelSpec(
+        id="gemini-3.5-flash-lite",
+        provider="google",
+        tier="free",
+        price=ModelPrice(input_cache_miss=0.0, output=0.0),
+        data_use="may_train",
+        rate_limits=RateLimits(rpm=15, rpd=500, tpm=250_000),
+    ),
+    ModelSpec(
+        id="qwen/qwen3.8-27b",
+        provider="groq",
+        tier="free",
+        price=ModelPrice(input_cache_miss=0.0, output=0.0),
+        rate_limits=RateLimits(rpm=30, rpd=1_000, tpm=8_000, tpd=200_000),
+    ),
+    ModelSpec(
+        id="openai/gpt-oss-120b",
+        provider="groq",
+        tier="free",
+        price=ModelPrice(input_cache_miss=0.0, output=0.0),
+        rate_limits=RateLimits(rpm=30, rpd=1_000, tpm=8_000, tpd=200_000),
     ),
 )
 

@@ -138,13 +138,13 @@ Important implementation details [VERIFIED]:
 | Data | yfinance for everything (prices, news, fundamentals, insider, macro) |
 | Validation | Pydantic v2; strict structured output schemas for verdicts |
 | Configuration | pydantic-settings (added Phase 1 to centralize env reads); `app/core/config.py` is the only place that reads configuration; model prices and capabilities in `app/core/llm_config.py` |
-| Resilience | tenacity retries; Redis daily LLM spend cap (`LLM_DAILY_CAP_USD`, default $1/day; monthly cap `LLM_MONTHLY_CAP_USD` defined, enforced from Phase 3; see 11.6) |
+| Resilience | tenacity retries; Redis daily LLM spend cap (`LLM_DAILY_CAP_USD`, default $1/day; monthly cap `LLM_MONTHLY_CAP_USD` defined, enforced from Phase 3a; see 11.6) |
 | Frontend | Vite 6, React 19, TypeScript, Tailwind, shadcn/ui, @xyflow/react (React Flow), dagre (NOT Next.js) |
 | Packaging | Docker Compose: timescaledb, redis, api, celery_worker, celery_beat |
 
 ### 5.3 Models in use [VERIFIED]
 
-All personas now use one env-configured model: `AGENT_PROVIDER` (default `openrouter`) and `AGENT_MODEL` (default `nvidia/nemotron-3-super-120b-a12b:free`). `PERSONA_MODEL_MAP` in `tasks/analyse_opportunity.py` is built from the `AGENTS` list with that provider and model. `llm/wrapper.py` reads the same variables. Default `max_tokens` is 8192 because reasoning models were truncating mid-JSON at lower limits.
+All personas now use one env-configured model: `AGENT_PROVIDER` (default `nvidia`) and `AGENT_MODEL` (default `moonshotai/kimi-k3.1-pro`), the primary of the provider chain in section 12.6. The previous defaults were retired in Phase 1: OpenRouter's `nvidia/nemotron-3-super-120b-a12b:free` (404, no longer free) and NVIDIA's `deepseek-ai/deepseek-v4.1-flash` (410 Gone). `PERSONA_MODEL_MAP` in `tasks/analyse_opportunity.py` is built from the `AGENTS` list with that provider and model. `llm/wrapper.py` reads the same variables. Default `max_tokens` is 8192 because reasoning models were truncating mid-JSON at lower limits.
 
 Free OpenRouter models are fragile: the project has already lost three slugs (a Qwen preview, a Ling flash-fin free tier, and a saturated Ling 3.1 flash). Replacing a dead model is meant to be a `.env` edit and restart. Treat any free model as temporary (see section 12).
 
@@ -536,7 +536,7 @@ Controls:
   4. Tiers and modes: at 60% of a cap, log and alert the owner; at 80%, soft degrade (cheaper standard model, cached results first for repeat tickers, fewer personas if needed); at 100%, switch to the **free tier** and warn the user (DEGRADED mode); if free capacity is also exhausted, serve cached results only (CACHE_ONLY mode).
   5. Per-visitor and per-IP limits on briefs.
 - API responses carry `llm_mode` (`normal`, `degraded`, `cache_only`) and `degraded_reason`. The frontend shows a visible warning in the last two modes, and outputs produced in degraded mode are labelled.
-- The existing default daily cap in the code is $10, which is incompatible with this budget. Phase 1 replaces it through settings; Phase 3 implements the monthly cap and tiers.
+- The existing default daily cap in the code is $10, which is incompatible with this budget. Phase 1 replaces it through settings; Phase 3a implements the monthly cap and tiers.
 - LLM calls stay off the polling path. They run only for user-requested briefs and gated opportunities, never for every data refresh.
 - **Cache and single-flight:** cache briefs by (ticker, data version) with a short TTL, and let concurrent requests for the same ticker share one run, so 100 visitors asking about the same stock cost one brief.
 
@@ -578,7 +578,7 @@ Each role (persona, extractor, explainer, summarizer) resolves to a tier, and ea
 
 Config holds, per model: id, provider, price (cache-hit input, cache-miss input, output; peak and off-peak where the provider uses them), capabilities (tool calling, JSON mode, context size), and data-use policy.
 
-### 12.3 Modes [PROPOSED, built in Phase 3]
+### 12.3 Modes [PROPOSED, built in Phase 3a]
 - **NORMAL:** standard (and premium, if used) tiers.
 - **DEGRADED:** free tier. Entered at 100% of the monthly cap, on repeated provider quota errors, or manually. The API reports `llm_mode` and `degraded_reason`, and the frontend shows a visible warning.
 - **CACHE_ONLY:** the last cached brief is served with its "as of" time when free capacity is also exhausted.
@@ -596,12 +596,33 @@ Config holds, per model: id, provider, price (cache-hit input, cache-miss input,
 The final models are chosen late from eval data, but the app is made model-agnostic early.
 - Now: keep the current dev default (a free OpenRouter model) with a cheap paid fallback. Do not tune prompts to one model.
 - Phase 1: LLM settings live in `app/core/config.py` and `app/core/llm_config.py` (tiers, per-model prices and capabilities, fallback chains, per-role overrides, budget caps). Overrides stay unused until those roles exist.
-- Phase 3: fallback chains, the budget governor, and the modes above.
+- Phase 3a: fallback chains, the budget governor, and the modes above.
 - Phase 13: the Move Explainer needs reliable tool calling. Verify that candidate models support it before building on one.
 - Phase 14: shortlist 4 to 5 candidates (with a fresh price and rate-limit check) and compare quality, cost, and latency on the eval sets, including free models. Choose routing from the data.
 - Phase 18: lock production routing, fallback chains, and caps.
 
 **Selection criteria:** valid structured-JSON rate, tool-calling support, price per million tokens, rate limits under concurrency, context window, data-use policy (no training on prompts), and uptime.
+
+### 12.6 Current provider chain [DECIDED December 2026]
+One chain of free-tier models for every role, primary first. Primary is `AGENT_PROVIDER`/`AGENT_MODEL`; the rest is `LLM_FALLBACK_MODELS` (defaults in `app/core/config.py`; limits and per-model request defaults in `MODEL_CATALOG`). Keys: `NVIDIA_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`. Failover along the chain is not built yet (Phase 3a); today only the primary is called.
+
+1. `nvidia:moonshotai/kimi-k3.1-pro` (primary)
+2. `nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b`
+3. `nvidia:minimaxai/minimax-m3.1-flash`
+4. `google:gemini-4-hydrogen`
+5. `google:gemini-3.8-flash`
+6. `google:gemini-3.5-flash-lite`
+7. `groq:qwen/qwen3.8-27b`
+8. `groq:openai/gpt-oss-120b`
+
+| Models | Requests/min | Requests/day | Tokens/min | Tokens/day |
+|---|---|---|---|---|
+| NVIDIA (all three) | 40 | not recorded | not recorded | not recorded |
+| `gemini-4-hydrogen`, `gemini-3.8-flash` | 5 | 20 | 250,000 (input) | not recorded |
+| `gemini-3.5-flash-lite` | 15 | 500 | 250,000 (input) | not recorded |
+| Groq (both) | 30 | 1,000 | 8,000 | 200,000 |
+
+Limits are from the provider dashboards (December 2026) and change without notice. `backend/scripts/check_models.py` checks that each chain model is listed and answers (run inside the api container: `python -m scripts.check_models`).
 
 ---
 
@@ -611,11 +632,13 @@ The final models are chosen late from eval data, but the app is made model-agnos
 
 ### Milestone A: Foundation
 
-**Phase 1: Repo hygiene and configuration.** Docs are already placed (AGENTS.md and PROJECT_CONTEXT.md at the root, old planning docs in `docs/archive/`). Remaining: move `HEDGEFUND_AI_PROJECT_GUIDE.md` into `docs/`; delete the stray empty root `package-lock.json`; move `frontend/broll/` (marketing video assets, not part of the app) to `docs/assets/broll/`; add `.env.example` and confirm `.env` stays git-ignored; create a central settings module (`app/core/config.py`, pydantic-settings) that also holds the LLM settings (standard and free model tiers, per-model prices and capabilities, fallback chains, optional per-role overrides) and the budget caps (monthly and daily, replacing the current $10/day default); remove the six duplicated watchlist defaults; fix stale docstrings (for example "7 personas", "five agents"). No logic changes. Exit: one config source; app boots with docker compose; behavior unchanged.
+**Phase 1: Repo hygiene and configuration.** Docs are already placed (AGENTS.md and PROJECT_CONTEXT.md at the root, old planning docs in `docs/archive/`). Done: moved `HEDGEFUND_AI_PROJECT_GUIDE.md` into `docs/`; deleted the stray empty root `package-lock.json`; moved `frontend/broll/` (marketing video assets, not part of the app) to `docs/assets/broll/`; added `.env.example` and confirmed `.env` stays git-ignored; created a central settings module (`app/core/config.py`, pydantic-settings) that also holds the LLM settings (standard and free model tiers, per-model prices and capabilities, fallback chains, optional per-role overrides) and the budget caps (monthly and daily, replacing the old $10/day default); removed the six duplicated watchlist defaults; fixed stale docstrings (for example "7 personas", "five agents"). No logic changes. Exit: one config source; app boots with docker compose; behavior unchanged.
 
 **Phase 2: Test and CI scaffolding.** pytest, ruff, mypy (lenient), GitHub Actions. Characterization unit tests for the deterministic core: five detectors (with fixtures or a fake DB), scorer, quality gate, partitioner, committee, variance, asymmetric, CIO, spend tracker. Exit: CI green; core covered.
 
-**Phase 3: Pipeline reliability.** Fan-in timeout and partial-committee fallback, idempotency for duplicate opportunities, safer queue consumer, an env-driven LLM model fallback chain (primary, then fallback), the budget governor (monthly and daily caps, soft degrade at 80%, automatic switch to the free tier with a user-visible warning at 100%, cache-only if free capacity is also gone, and `llm_mode` in API responses; see sections 11.6 and 12.3), retry and error events, `/health` and readiness, parameterized news keyword SQL. Also split `tasks/analyse_opportunity.py` (about 650 lines mixing model routing, DB context building, the persona task, fan-in, the committee run, and the queue consumer) into focused modules and keep Celery tasks thin. Do the split only now, because Phase 2 tests exist to protect it. Exit: a failed persona no longer blocks results; tests prove it.
+**Phase 3a: LLM gateway.** Failover along the provider chain (section 12.6): retry 429, 5xx and timeouts with backoff, then fail over to the next model; never retry 404, 410, 400, 401 or 403 (mark the model unavailable and fail over immediately). Add a per-call timeout, per-model cooldowns, a shared rate limiter, and a daily model health check (building on `backend/scripts/check_models.py`). Also the budget governor (monthly and daily caps, soft degrade at 80%, automatic switch to the free tier with a user-visible warning at 100%, cache-only if free capacity is also gone, and `llm_mode` in API responses; see sections 11.6 and 12.3). The Celery worker and beat stay stopped until this phase lands. Exit: a dead or rate-limited model no longer fails a run; tests prove it.
+
+**Phase 3b: Pipeline reliability.** Fan-in timeout and partial-committee fallback, idempotency for duplicate opportunities, safer queue consumer, retry and error events, `/health` and readiness, parameterized news keyword SQL. Also split `tasks/analyse_opportunity.py` (about 650 lines mixing model routing, DB context building, the persona task, fan-in, the committee run, and the queue consumer) into focused modules and keep Celery tasks thin. Do the split only now, because Phase 2 tests exist to protect it. Configure application logging so INFO startup lines (API-key checks, routing table) are visible. Fix compose startup ordering on a fresh database volume (the API health check fails on first start and the workers only start on a second `docker compose up`). Pin or lock all backend dependencies for reproducible builds. Exit: a failed persona no longer blocks results; tests prove it.
 
 ### Milestone B: Product shape
 

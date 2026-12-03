@@ -5,7 +5,8 @@ alembic
 asyncpg
 sqlalchemy-timescaledb
 celery[redis]
-redis
+# Pinned: redis-py changes connection timeout defaults between releases (8.x: socket_timeout=5); bump deliberately.
+redis==8.2.0
 flower
 openai>=1.30.0
 langgraph==1.1.3

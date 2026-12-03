@@ -27,6 +27,7 @@ from app.agents.graph import PERSONA_GRAPH
 from app.agents.schemas import AgentVerdict
 from app.connectors.macro_connector import MacroConnector
 from app.core.config import get_settings
+from app.core.redis_client import sync_client
 from app.events.publisher import publish_event
 from app.signals.queue import OPP_QUEUE_KEY
 from app.tasks.celery_app import app
@@ -34,6 +35,7 @@ from app.tasks.celery_app import app
 logger = logging.getLogger(__name__)
 
 _REDIS_URL = get_settings().redis_url
+_BLPOP_TIMEOUT_SECONDS = 30
 
 AGENTS = ["buffett", "munger", "ackman", "cohen", "dalio", "soros", "druckenmiller"]
 AGENT_COUNT = len(AGENTS)
@@ -453,11 +455,11 @@ def consume_queue(self) -> None:
     On each dequeue, dispatches fan_out. Designed to run as a dedicated
     Celery worker (celery -A app.tasks.celery_app worker --queues default).
     """
-    r = redis.from_url(_REDIS_URL)
+    r = sync_client(max_block_seconds=_BLPOP_TIMEOUT_SECONDS)
     logger.info("consume_queue started — listening on %s", OPP_QUEUE_KEY)
 
     while True:
-        result = r.blpop(OPP_QUEUE_KEY, timeout=30)
+        result = r.blpop(OPP_QUEUE_KEY, timeout=_BLPOP_TIMEOUT_SECONDS)
         if result is None:
             # Timeout — loop back and keep listening
             continue

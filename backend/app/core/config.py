@@ -19,7 +19,7 @@ from typing import Literal, get_args
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-ProviderType = Literal["deepseek", "openrouter"]
+ProviderType = Literal["deepseek", "openrouter", "nvidia", "google", "groq"]
 LLMRole = Literal["persona", "extractor", "explainer", "summarizer"]
 
 
@@ -85,10 +85,13 @@ class Settings(BaseSettings):
     agent_variance_threshold: float = 8.0
 
     # --- LLM provider and model ---
-    agent_provider: ProviderType = "openrouter"
-    agent_model: str = "nvidia/nemotron-3-super-120b-a12b:free"
+    agent_provider: ProviderType = "nvidia"
+    agent_model: str = "moonshotai/kimi-k3.1-pro"
     deepseek_api_key: SecretStr | None = None
     openrouter_api_key: SecretStr | None = None
+    nvidia_api_key: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
+    groq_api_key: SecretStr | None = None
 
     # --- LLM spend caps (USD) ---
     llm_daily_cap_usd: float = 1.00
@@ -96,9 +99,18 @@ class Settings(BaseSettings):
     llm_monthly_cap_usd: float = 18.00
 
     # --- LLM routing overrides ("provider:model") ---
-    # Not consumed yet: fallback chains and per-role routing use these from Phase 3 onward.
+    # Not consumed yet: fallback chains and per-role routing use these from Phase 3a onward.
     # Parsed lazily by fallback_models / model_for_role, so a malformed value cannot affect startup.
-    llm_fallback_models: str = ""
+    # The default is the documented chain after the primary (PROJECT_CONTEXT.md section 12).
+    llm_fallback_models: str = (
+        "nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b,"
+        "nvidia:minimaxai/minimax-m3.1-flash,"
+        "google:gemini-4-hydrogen,"
+        "google:gemini-3.8-flash,"
+        "google:gemini-3.5-flash-lite,"
+        "groq:qwen/qwen3.8-27b,"
+        "groq:openai/gpt-oss-120b"
+    )
     llm_model_persona: str | None = None
     llm_model_extractor: str | None = None
     llm_model_explainer: str | None = None
@@ -153,6 +165,9 @@ class Settings(BaseSettings):
         keys: dict[str, SecretStr | None] = {
             "deepseek": self.deepseek_api_key,
             "openrouter": self.openrouter_api_key,
+            "nvidia": self.nvidia_api_key,
+            "google": self.gemini_api_key,
+            "groq": self.groq_api_key,
         }
         if provider not in keys:
             raise ValueError(f"Unknown provider: {provider}")

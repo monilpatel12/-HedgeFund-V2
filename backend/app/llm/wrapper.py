@@ -21,6 +21,7 @@ from app.agents.loader import PersonaLoader
 from app.agents.partitioner import DataPartitioner
 from app.agents.schemas import AgentVerdict
 from app.core.config import get_settings
+from app.core.llm_config import MODEL_CATALOG
 from app.llm.exceptions import BudgetExceededError, LLMCallError
 from app.llm.spend_tracker import (
     DEFAULT_DAILY_LIMIT_USD,
@@ -56,7 +57,7 @@ def _make_strict_schema(schema: dict) -> dict:
 # Provider configuration
 # ---------------------------------------------------------------------------
 
-ProviderType = Literal["deepseek", "openrouter"]
+ProviderType = Literal["deepseek", "openrouter", "nvidia", "google", "groq"]
 
 # Reads the same environment overrides as app/tasks/analyse_opportunity.py so
 # the two cannot drift apart when a free model slug is retired.
@@ -72,6 +73,18 @@ PROVIDER_CONFIG: dict[str, dict[str, str]] = {
     "openrouter": {
         "base_url": "https://openrouter.ai/api/v1",
         "api_key_env": "OPENROUTER_API_KEY",
+    },
+    "nvidia": {
+        "base_url": "https://integrate.api.nvidia.com/v1",
+        "api_key_env": "NVIDIA_API_KEY",
+    },
+    "google": {
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "api_key_env": "GEMINI_API_KEY",
+    },
+    "groq": {
+        "base_url": "https://api.groq.com/openai/v1",
+        "api_key_env": "GROQ_API_KEY",
     },
 }
 
@@ -90,10 +103,18 @@ def _get_client(provider: ProviderType) -> AsyncOpenAI:
             original_error=None,
         )
     
+    # SDK retries would stack with task-level retries and spend free-tier quota.
     return AsyncOpenAI(
         base_url=config["base_url"],
         api_key=api_key,
+        max_retries=0,
     )
+
+
+def _model_default_params(model: str) -> dict[str, Any]:
+    """Per-model request parameters from MODEL_CATALOG (empty if none)."""
+    spec = MODEL_CATALOG.get(model)
+    return dict(spec.default_params) if spec and spec.default_params else {}
 
 
 # Conservative per-call cost estimate for pre-flight budget check
@@ -140,6 +161,7 @@ async def llm_call(
                 {"role": "system", "content": system},
                 *messages,
             ],
+            **_model_default_params(model),
         )
     except Exception as exc:
         raise LLMCallError(
@@ -277,6 +299,7 @@ async def llm_call_with_persona_parsed(
             model=model,
             max_tokens=max_tokens,
             messages=messages,
+            **_model_default_params(model),
         )
     except Exception as exc:
         raise LLMCallError(
