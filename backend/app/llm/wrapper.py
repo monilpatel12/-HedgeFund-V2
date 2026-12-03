@@ -2,11 +2,15 @@
 
 ALL LLM calls MUST go through this wrapper.
 
-Supports multiple LLM providers:
+Supports multiple OpenAI-compatible LLM providers:
+- NVIDIA: base_url=https://integrate.api.nvidia.com/v1, key from NVIDIA_API_KEY
+- Google: base_url=https://generativelanguage.googleapis.com/v1beta/openai/, key from GEMINI_API_KEY
+- Groq: base_url=https://api.groq.com/openai/v1, key from GROQ_API_KEY
 - DeepSeek: base_url=https://api.deepseek.com, key from DEEPSEEK_API_KEY
 - OpenRouter: base_url=https://openrouter.ai/api/v1, key from OPENROUTER_API_KEY
 
-Default model is deepseek-reasoner for reasoning-heavy agent analysis.
+The default provider and model come from AGENT_PROVIDER and AGENT_MODEL
+(default nvidia, moonshotai/kimi-k3.1-pro); see PROJECT_CONTEXT.md section 12.6.
 """
 
 from __future__ import annotations

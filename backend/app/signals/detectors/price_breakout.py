@@ -32,8 +32,6 @@ PRICE_BREAKOUT_SQL = text(
         FROM price_ohlcv
         WHERE ticker = :ticker
           AND timestamp >= NOW() - INTERVAL '30 days'
-        ORDER BY timestamp DESC
-        LIMIT 1
     )
     SELECT
         ticker,
@@ -54,6 +52,7 @@ PRICE_BREAKOUT_SQL = text(
             ELSE NULL
         END AS breakout_type
     FROM windowed
+    ORDER BY timestamp DESC
     LIMIT 1
     """
 )

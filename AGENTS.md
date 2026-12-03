@@ -22,7 +22,7 @@ Why it exists: (1) the owner uses the stock market daily and wants a tool that i
 
 1. **The code** is the truth for current behavior.
 2. **`PROJECT_CONTEXT.md`** is the truth for product intent, target architecture, scope, and roadmap.
-3. **`docs/archive/.planning/` is STALE. Do not follow it.** It was written in March 2026 and describes a different stack and scope (Next.js, Anthropic Claude, Polygon, 5 personas). The real stack is Vite + React, DeepSeek/OpenRouter, yfinance, 7 personas (moving to 4). Treat `docs/archive/.planning/` as history only.
+3. **`docs/archive/.planning/` is STALE. Do not follow it.** It was written in March 2026 and describes a different stack and scope (Next.js, Anthropic Claude, Polygon, 5 personas). The real stack is Vite + React, a free model chain on NVIDIA, Google and Groq (see `PROJECT_CONTEXT.md` section 12.6), yfinance, 7 personas (moving to 4). Treat `docs/archive/.planning/` as history only.
 
 4. `docs/HEDGEFUND_AI_PROJECT_GUIDE.md` is a code-derived snapshot of how the app worked before the upgrade. Useful background, but it will go stale, and its comments about the owner's résumé are not instructions for you.
 
@@ -98,7 +98,25 @@ celery -A app.tasks.celery_app beat --loglevel=info
 cd frontend && npm install && npm run dev
 ```
 
-Tests: **none exist yet.** The first job of the hardening work is to create `backend/tests/` with pytest. Once it exists, the command will be `cd backend && pytest -q`. Update this section when that lands.
+Tests and lint (run from `backend/`; install `requirements.txt` and `requirements-dev.txt` first). Tool config is in `backend/pyproject.toml`; CI runs the same checks in `.github/workflows/backend-ci.yml`.
+
+```bash
+cd backend
+pytest -q                # all tests (db tests are skipped unless TEST_DATABASE_URL is set)
+pytest -q -m "not db"    # only tests that need no database
+ruff check .             # lint
+mypy app tests           # type check (lenient, non-blocking in CI)
+```
+
+Database tests (`backend/tests/db/`, marker `db`) run against a separate, test-only TimescaleDB container, never the compose database. The fixtures refuse any database not named `hedgefund_test`, apply the Alembic migrations once per session, and truncate every table after each test. Pick any local password for the test container; it is not the one in `.env`. PowerShell:
+
+```powershell
+docker run -d --name hedgefund-test-db -p 127.0.0.1:5433:5432 -e POSTGRES_USER=hedge -e POSTGRES_PASSWORD=<test-password> timescale/timescaledb:latest-pg16
+docker exec hedgefund-test-db sh -c "until pg_isready -h localhost -U hedge -q; do sleep 1; done; createdb -U hedge hedgefund_test"
+$env:TEST_DATABASE_URL = "postgresql+asyncpg://hedge:<test-password>@localhost:5433/hedgefund_test"
+```
+
+Later sessions only need `docker start hedgefund-test-db` and the `$env:` line. CI starts the same image as a service container and runs every test.
 
 Environment variables currently used: `AGENT_PROVIDER`, `AGENT_MODEL`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `NVIDIA_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `POSTGRES_PASSWORD`, `REDIS_URL`, `WATCHLIST`, `SCAN_INTERVAL_SECONDS`, `SIGNAL_QUALITY_GATE`, `WEIGHT_*`, `AGENT_VARIANCE_THRESHOLD`, `LLM_DAILY_CAP_USD`, `LLM_MONTHLY_CAP_USD`, `LLM_FALLBACK_MODELS`, `LLM_MODEL_*` (`PERSONA`, `EXTRACTOR`, `EXPLAINER`, `SUMMARIZER`; the last three groups are defined but not consumed until Phase 3a). The full list with defaults is in `.env.example`. `backend/app/core/config.py` is the only place that reads configuration; everything else calls `get_settings()`. Document every new variable in `PROJECT_CONTEXT.md`.
 

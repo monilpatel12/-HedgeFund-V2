@@ -141,6 +141,7 @@ Important implementation details [VERIFIED]:
 | Resilience | tenacity retries; Redis daily LLM spend cap (`LLM_DAILY_CAP_USD`, default $1/day; monthly cap `LLM_MONTHLY_CAP_USD` defined, enforced from Phase 3a; see 11.6) |
 | Frontend | Vite 6, React 19, TypeScript, Tailwind, shadcn/ui, @xyflow/react (React Flow), dagre (NOT Next.js) |
 | Packaging | Docker Compose: timescaledb, redis, api, celery_worker, celery_beat |
+| Dev tooling | `backend/requirements-dev.txt` (added Phase 2): pytest, pytest-asyncio (async code paths), pytest-cov (coverage), fakeredis (Redis without a server in tests), ruff (lint), mypy (lenient type check); config in `backend/pyproject.toml`; GitHub Actions workflow `backend-ci.yml` |
 
 ### 5.3 Models in use [VERIFIED]
 
@@ -466,6 +467,16 @@ Tests, evals, and security are built alongside each phase, not saved for the end
 
 ### 11.1 Tests
 
+**Current layout [VERIFIED, built in Phase 2].** Everything lives in `backend/tests/` (no `__init__.py`; config in `backend/pyproject.toml`, commands in `AGENTS.md` section 5). Tests make no network calls and no real LLM calls.
+- `conftest.py`: at import, clears every settings variable from the environment so tests start from the documented defaults (several app modules read settings into constants at import), and sets a dummy `DATABASE_URL` unless `TEST_DATABASE_URL` is set. An autouse fixture clears the `get_settings()` cache before and after each test; the `reload_with_env` fixture re-imports a module under patched env vars and restores it afterwards.
+- `factories.py`: small builders for test inputs (signals, verdicts, committee reports, asymmetric results, and database rows for prices, insider trades and news).
+- `unit/`: deterministic tests, mirroring the app folders (`signals`, `agents`, `analysis`, `core`, `llm`). They characterize current behavior; assertions that look wrong are kept and marked with a `# NOTE:` comment. Redis is faked with fakeredis and the OpenAI client with a recording fake. Every assertion that depends on the set of 7 personas is in `unit/analysis/test_committee_persona_set.py`, which Phase 4 rewrites.
+- `db/`: detector tests against a real TimescaleDB, marked `db`. They run only when `TEST_DATABASE_URL` is set (test-only variable, never the compose database) and are skipped otherwise. The fixtures in `db/conftest.py` refuse any database not named `hedgefund_test`, create it if missing, apply the Alembic migrations once per session, run each test in a rolled-back transaction, and truncate every table afterwards.
+- Markers: only `db` is defined, and `--strict-markers` rejects unknown ones. `pytest -m "not db"` runs everything that needs no database.
+- CI: `.github/workflows/backend-ci.yml` runs on every push and pull request: `ruff check`, then all tests including `db` against a TimescaleDB service container, then mypy (lenient, non-blocking).
+
+The items below are the target test suite; the ones not covered above are added by the phases that build them.
+
 - **Unit (deterministic):** detectors, scorer, quality gate, partitioner, committee math, variance, asymmetric logic, CIO rules, ticker validation, attribution math (market/sector/idiosyncratic), cadence and market-hours logic.
 - **Connector contract tests:** recorded provider fixtures (for example VCR-style); no live network in CI.
 - **LLM-boundary tests:** mocked LLM; verify schema validation, retries, budget errors, provider fallback.
@@ -567,36 +578,42 @@ Design target: correct and scalable by design, with simple infrastructure.
 - Cheaper and free models (DeepSeek and other strong open-weight models) are welcome. Quality is judged by evals, not by price or brand.
 - Do not send private user data (for example future portfolio data) to free-tier models or to providers that train on inputs.
 
-### 12.2 Model tiers [PROPOSED]
-Each role (persona, extractor, explainer, summarizer) resolves to a tier, and each tier has an ordered fallback chain across at least two providers.
+### 12.2 Model tiers [DECIDED December 2026: free chain only]
+Every role (persona, extractor, explainer, summarizer) uses the same free provider chain (section 12.6), which spans three providers. The per-role overrides (`LLM_MODEL_*`) exist but are unset, and nothing reads them before Phase 3a.
 
-| Tier | Purpose | Examples (verify at the time) |
+| Tier | Status | Purpose |
 |---|---|---|
-| premium (optional) | Highest quality for the explainer or final synthesis | A stronger paid model, only if evals justify it |
-| standard | Default paid lane: low cost, reliable JSON output, tool calling | DeepSeek V4 Flash or Pro class; other low-cost open-weight models |
-| free | Degraded lane and emergency fallback | OpenRouter `:free` models; other free tiers |
+| free | In use | Every role, through the chain in section 12.6 |
+| standard (optional) | Future lane, unused | A low-cost paid model for a role, only if evals (Phase 14) show the free chain is not good enough |
+| premium (optional) | Future lane, unused | A stronger paid model for the explainer or final synthesis, only if evals justify it |
 
-Config holds, per model: id, provider, price (cache-hit input, cache-miss input, output; peak and off-peak where the provider uses them), capabilities (tool calling, JSON mode, context size), and data-use policy.
+Nothing routes to a paid model today. The paid entries in `MODEL_CATALOG` (DeepSeek, Qwen, GPT-4o) are priced for cost accounting and have no tier assigned. Enabling a paid lane is a configuration change and stays inside the caps in section 11.6.
+
+Config holds, per model: id, provider, tier, price (cache-hit input, cache-miss input, output; peak and off-peak where the provider uses them), capabilities (tool calling, JSON mode, context size), data-use policy, rate limits, a retired flag, and per-model request defaults.
 
 ### 12.3 Modes [PROPOSED, built in Phase 3a]
-- **NORMAL:** standard (and premium, if used) tiers.
-- **DEGRADED:** free tier. Entered at 100% of the monthly cap, on repeated provider quota errors, or manually. The API reports `llm_mode` and `degraded_reason`, and the frontend shows a visible warning.
-- **CACHE_ONLY:** the last cached brief is served with its "as of" time when free capacity is also exhausted.
+Modes are driven by provider quota, because the chain is free; spend caps only come into play if a paid lane is enabled.
+- **NORMAL:** the chain has quota; calls go to the primary and fail over along the chain.
+- **DEGRADED:** the chain is running short of quota (repeated rate-limit or quota errors push calls onto later fallback models), at 100% of a cap if a paid lane is enabled, or manually. Exact triggers are set in Phase 3a. The API reports `llm_mode` and `degraded_reason`, and the frontend shows a visible warning.
+- **CACHE_ONLY:** the last cached brief is served with its "as of" time when every model in the chain is out of quota.
 - A manual kill switch overrides everything.
 - Spend is recorded from provider usage fields (including cache hit and miss, and peak and off-peak) in Redis plus a monthly ledger in Postgres. The app cap sits below the provider-side limit, so the app degrades gracefully before a provider cuts the key.
 - Evals (Phase 14) include the free tier, so degraded-mode quality is measured and documented.
 - Optional "bring your own key" mode for visitors.
 
-### 12.4 Facts to design around [checked November 2026; re-verify before relying]
-- DeepSeek's V4 line is among the cheapest strong options, but its prices are volatile: they were cut, then raised with peak and off-peak pricing in late 2026. Billing is prepaid, which acts as a natural hard cap. Keep prices in config.
-- OpenRouter `:free` models are limited to 20 requests per minute and 50 per day, or 1,000 per day after $10 of lifetime credit purchases. Free ids rotate out without notice, and some free providers may train on prompts. The free lane is a fallback lane, not a core lane: one brief uses several calls, so an unfunded account supports only a few briefs per day.
-- Rough cost expectation: on the order of a cent or a few cents per brief on a Flash-class model (assumes tens of thousands of input tokens and several thousand output tokens, more with reasoning models). This is an estimate. Measure the real cost per brief in Phases 14 and 15 and replace it.
+### 12.4 Facts to design around [checked November and December 2026; re-verify before relying]
+- Free quotas are the binding limit, not money. Per-model limits are in section 12.6 and `MODEL_CATALOG`. One brief makes one call per persona (7 today, 4 after Phase 4), so a model allowing 20 requests per day covers only a few briefs; the chain as a whole sets the daily capacity.
+- Free models get retired without notice (a 404 or 410 Gone), as happened to two previous defaults (section 5.3). Retired models stay in the catalog flagged `retired`.
+- Google's unpaid-quota terms allow content to be used to improve Google products, so the Gemini entries are marked `may_train`. NVIDIA's chain models are free trial endpoints with no token limit recorded.
+- OpenRouter `:free` models (not in the chain) are limited to 20 requests per minute and 50 per day, or 1,000 per day after $10 of lifetime credit purchases. Free ids rotate out without notice, and some free providers may train on prompts.
+- If a paid lane is ever enabled: DeepSeek's V4 line is among the cheapest strong options, but its prices are volatile: they were cut, then raised with peak and off-peak pricing in late 2026. Billing is prepaid, which acts as a natural hard cap. Keep prices in config.
+- Rough cost expectation: $0 per brief on the free chain. On a paid Flash-class model, on the order of a cent or a few cents per brief (assumes tens of thousands of input tokens and several thousand output tokens, more with reasoning models). This is an estimate. Measure the real cost per brief in Phases 14 and 15 and replace it.
 
 ### 12.5 When we decide the models
 The final models are chosen late from eval data, but the app is made model-agnostic early.
-- Now: keep the current dev default (a free OpenRouter model) with a cheap paid fallback. Do not tune prompts to one model.
+- Now: the free chain in section 12.6 for every role, with no paid fallback. Do not tune prompts to one model.
 - Phase 1: LLM settings live in `app/core/config.py` and `app/core/llm_config.py` (tiers, per-model prices and capabilities, fallback chains, per-role overrides, budget caps). Overrides stay unused until those roles exist.
-- Phase 3a: fallback chains, the budget governor, and the modes above.
+- Phase 3a: failover along the chain, the quota-based modes above, and the budget governor (spend caps, which bind only if a paid lane is enabled).
 - Phase 13: the Move Explainer needs reliable tool calling. Verify that candidate models support it before building on one.
 - Phase 14: shortlist 4 to 5 candidates (with a fresh price and rate-limit check) and compare quality, cost, and latency on the eval sets, including free models. Choose routing from the data.
 - Phase 18: lock production routing, fallback chains, and caps.
@@ -634,7 +651,7 @@ Limits are from the provider dashboards (December 2026) and change without notic
 
 **Phase 1: Repo hygiene and configuration.** Docs are already placed (AGENTS.md and PROJECT_CONTEXT.md at the root, old planning docs in `docs/archive/`). Done: moved `HEDGEFUND_AI_PROJECT_GUIDE.md` into `docs/`; deleted the stray empty root `package-lock.json`; moved `frontend/broll/` (marketing video assets, not part of the app) to `docs/assets/broll/`; added `.env.example` and confirmed `.env` stays git-ignored; created a central settings module (`app/core/config.py`, pydantic-settings) that also holds the LLM settings (standard and free model tiers, per-model prices and capabilities, fallback chains, optional per-role overrides) and the budget caps (monthly and daily, replacing the old $10/day default); removed the six duplicated watchlist defaults; fixed stale docstrings (for example "7 personas", "five agents"). No logic changes. Exit: one config source; app boots with docker compose; behavior unchanged.
 
-**Phase 2: Test and CI scaffolding.** pytest, ruff, mypy (lenient), GitHub Actions. Characterization unit tests for the deterministic core: five detectors (with fixtures or a fake DB), scorer, quality gate, partitioner, committee, variance, asymmetric, CIO, spend tracker. Exit: CI green; core covered.
+**Phase 2: Test and CI scaffolding. [DONE]** pytest, ruff, mypy (lenient), GitHub Actions. Characterization unit tests for the deterministic core: five detectors (with fixtures or a fake DB), scorer, quality gate, partitioner, committee, variance, asymmetric, CIO, spend tracker. Exit: CI green; core covered. Done: dev tooling and `backend/pyproject.toml`; characterization unit tests for the scorer, quality gate, partitioner, committee, variance, asymmetric and CIO logic; detector tests against a real test-only TimescaleDB; tests for configuration, the model catalog, the spend tracker, the LLM wrapper and the Redis client; CI running lint, every test (including `db`) and mypy; docs synced to the free provider chain. No app behavior changed. Questionable current behaviors are pinned in tests with `# NOTE:` comments for later phases. Layout in section 11.1.
 
 **Phase 3a: LLM gateway.** Failover along the provider chain (section 12.6): retry 429, 5xx and timeouts with backoff, then fail over to the next model; never retry 404, 410, 400, 401 or 403 (mark the model unavailable and fail over immediately). Add a per-call timeout, per-model cooldowns, a shared rate limiter, and a daily model health check (building on `backend/scripts/check_models.py`). Also the budget governor (monthly and daily caps, soft degrade at 80%, automatic switch to the free tier with a user-visible warning at 100%, cache-only if free capacity is also gone, and `llm_mode` in API responses; see sections 11.6 and 12.3). The Celery worker and beat stay stopped until this phase lands. Exit: a dead or rate-limited model no longer fails a run; tests prove it.
 

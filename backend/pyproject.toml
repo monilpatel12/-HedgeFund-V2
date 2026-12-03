@@ -1,0 +1,120 @@
+# Tool configuration only. Dependencies live in requirements.txt and requirements-dev.txt.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+# importlib mode lets tests/ stay free of __init__.py files without test-module name clashes.
+addopts = ["--import-mode=importlib", "--strict-markers"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "db: needs a Postgres/Timescale database",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+select = [
+    "E", "W",   # pycodestyle
+    "F",        # pyflakes
+    "I",        # isort
+    "UP",       # pyupgrade
+    "FA",       # flake8-future-annotations
+    "B",        # flake8-bugbear
+    "A",        # flake8-builtins
+    "C4",       # flake8-comprehensions
+    "C90",      # mccabe complexity
+    "SIM",      # flake8-simplify
+    "N",        # pep8-naming
+    "ASYNC",    # flake8-async
+    "RUF",      # ruff-specific
+    "PIE",      # flake8-pie
+    "PT",       # flake8-pytest-style
+    "RET",      # flake8-return
+    "RSE",      # flake8-raise
+    "T10",      # flake8-debugger
+    "T20",      # flake8-print
+    "S",        # flake8-bandit
+    "BLE",      # flake8-blind-except
+    "DTZ",      # flake8-datetimez
+    "ICN",      # flake8-import-conventions
+    "ISC",      # flake8-implicit-str-concat
+    "G",        # flake8-logging-format
+    "LOG",      # flake8-logging
+    "TID",      # flake8-tidy-imports
+    "FURB",     # refurb
+    "PERF",     # perflint
+    "ARG",      # flake8-unused-arguments
+    "Q",        # flake8-quotes
+    "EXE",      # flake8-executable
+    "YTT",      # flake8-2020
+    "FLY",      # flynt
+    "SLOT",     # flake8-slots
+    "INT",      # flake8-gettext
+    "PGH",      # pygrep-hooks
+    "PYI",      # flake8-pyi
+    "PL",       # pylint
+    "TRY",      # tryceratops
+    "FAST",     # FastAPI
+    "NPY",      # NumPy
+]
+# Rules that conflict with patterns used throughout the codebase.
+ignore = [
+    "ARG001",   # Celery bound tasks and signal handlers must accept self/sender/kwargs
+    "PLC0415",  # function-level imports are used to avoid import cycles
+    "PLR2004",  # thresholds in scoring and CIO rules are written inline
+    "SIM108",
+    "TRY003",
+    "TRY400",
+    "UP017",    # datetime.UTC
+    "UP045",    # X | None instead of Optional[X]
+    "W293",
+]
+
+[tool.ruff.lint.isort]
+# backend/alembic/ (the migrations folder) would otherwise make ruff treat the alembic package as first-party.
+known-third-party = ["alembic"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.Path", "fastapi.Header", "fastapi.Body"]
+
+# Pre-existing violations, scoped to the files that have them so new code is still checked.
+# Remove an entry once its file is cleaned up.
+[tool.ruff.lint.per-file-ignores]
+"alembic/**" = ["A002", "I001", "PIE810", "SIM102", "UP007", "UP035"]
+"scripts/**" = ["B905", "E501", "T201"]
+"tests/**" = ["PLR0913", "S101"]
+"app/agents/partitioner.py" = ["E501", "F401"]
+"app/agents/schemas.py" = ["UP006", "UP035"]
+"app/analysis/asymmetric.py" = ["RUF002"]
+"app/analysis/cio.py" = ["C901", "PLR0912", "PLR0915", "SIM102", "SIM114"]
+"app/analysis/committee.py" = ["C901", "RUF002", "W291"]
+"app/connectors/macro_connector.py" = ["BLE001", "RET505", "RUF012"]
+"app/connectors/massive.py" = ["FURB162"]
+"app/connectors/yfinance_connector.py" = ["PLR0124", "TRY300"]
+"app/db/models.py" = ["RUF012"]
+"app/llm/wrapper.py" = ["FURB188", "PLR0913", "PLR0917"]
+"app/main.py" = ["BLE001", "I001"]
+"app/routers/*.py" = ["FAST002"]
+"app/routers/demo.py" = ["ARG005", "C401", "F541", "S311", "UP031"]
+"app/routers/events.py" = ["I001"]
+"app/routers/pipeline.py" = ["F401"]
+"app/signals/detectors/insider_cluster.py" = ["S608"]
+"app/signals/detectors/news_catalyst.py" = ["S608"]
+"app/tasks/analyse_opportunity.py" = ["B904", "BLE001", "C420", "N806", "RET505", "W291"]
+"app/tasks/backfill_history.py" = ["BLE001", "DTZ011"]
+"app/tasks/ingest_*.py" = ["G201", "RUF100"]
+"app/tasks/ingest_macro.py" = ["B904", "TRY401"]
+"app/tasks/ingest_news.py" = ["F401"]
+"app/tasks/ingest_price.py" = ["DTZ011"]
+"app/tasks/scan_market.py" = ["PERF401"]
+
+[tool.mypy]
+python_version = "3.12"
+# tests/ has no __init__.py files; map modules from the backend/ root (tests.factories, not factories).
+explicit_package_bases = true
+ignore_missing_imports = true
+strict = false
+warn_unused_configs = true
