@@ -122,7 +122,7 @@ Important implementation details [VERIFIED]:
 - Persona tasks retry up to 3 times (30 s countdown). If one fails permanently, the counter never reaches `AGENT_COUNT` and the committee never runs. There is no timeout or partial-committee fallback.
 - **Macro snapshot** is the latest daily close for `^VIX`, `^TNX`, `^IRX`, `DX-Y.NYB`, `^GSPC`, `CL=F`, cached in Redis (TTL 30 min), refreshed every 15 min. It is not real-time.
 - **News** comes only from yfinance `Ticker.news`. The `NewsItem.sentiment` column exists but nothing populates it. `news_catalyst` uses keyword `ILIKE` matching, with SQL assembled from env-configured keywords.
-- **Spend tracker:** a model missing from `MODEL_CATALOG` now records $0.00 with a warning, which means it silently bypasses the daily cap.
+- **Spend tracker:** [FIXED in Phase 3a] a model missing from `MODEL_CATALOG` used to record $0.00 with a warning and bypass the daily cap; it is now refused before any request (section 12.6).
 - A code-derived guide exists at `docs/HEDGEFUND_AI_PROJECT_GUIDE.md` (a snapshot; may go stale).
 
 ### 5.2 Tech stack (actual)
@@ -138,7 +138,7 @@ Important implementation details [VERIFIED]:
 | Data | yfinance for everything (prices, news, fundamentals, insider, macro) |
 | Validation | Pydantic v2; strict structured output schemas for verdicts |
 | Configuration | pydantic-settings (added Phase 1 to centralize env reads); `app/core/config.py` is the only place that reads configuration; model prices and capabilities in `app/core/llm_config.py` |
-| Resilience | tenacity retries; Redis daily LLM spend cap (`LLM_DAILY_CAP_USD`, default $1/day; monthly cap `LLM_MONTHLY_CAP_USD` defined, enforced from Phase 3a; see 11.6) |
+| Resilience | tenacity retries; Redis daily and monthly LLM spend caps (`LLM_DAILY_CAP_USD`, default $1/day; `LLM_MONTHLY_CAP_USD`, default $18/month, enforced from Phase 3a; see 11.6 and 12.6) |
 | Frontend | Vite 6, React 19, TypeScript, Tailwind, shadcn/ui, @xyflow/react (React Flow), dagre (NOT Next.js) |
 | Packaging | Docker Compose: timescaledb, redis, api, celery_worker, celery_beat |
 | Dev tooling | `backend/requirements-dev.txt` (added Phase 2): pytest, pytest-asyncio (async code paths), pytest-cov (coverage), fakeredis (Redis without a server in tests), ruff (lint), mypy (lenient type check); config in `backend/pyproject.toml`; GitHub Actions workflow `backend-ci.yml` |
@@ -149,7 +149,7 @@ All personas now use one env-configured model: `AGENT_PROVIDER` (default `nvidia
 
 Free OpenRouter models are fragile: the project has already lost three slugs (a Qwen preview, a Ling flash-fin free tier, and a saturated Ling 3.1 flash). Replacing a dead model is meant to be a `.env` edit and restart. Treat any free model as temporary (see section 12).
 
-Prices now live in the model catalog, `MODEL_CATALOG` in `app/core/llm_config.py` (moved from `llm/spend_tracker.py` in Phase 1); unverified capability, tier, and data-use fields are left `None` or `"unknown"`. A model missing from it records $0.00 and bypasses the daily cap, so every model in use must be added there.
+Prices now live in the model catalog, `MODEL_CATALOG` in `app/core/llm_config.py` (moved from `llm/spend_tracker.py` in Phase 1); unverified capability, tier, and data-use fields are left `None` or `"unknown"`. A model missing from it is refused before any request (Phase 3a; it used to record $0.00 and bypass the daily cap), so every model in use must be added there; free models are entries with price 0.0.
 
 ### 5.4 Personas and information asymmetry
 
@@ -185,6 +185,7 @@ Timescale hypertables and tables: `PriceOHLCV`, `Fundamentals`, `InsiderTrade`, 
 - `POST /api/v1/pipeline/run`, `GET /api/v1/pipeline/status`
 - `GET /api/v1/events/stream` (SSE)
 - `POST /api/v1/demo/run` (fake data, random verdicts, 5 hardcoded tickers and 5 personas)
+- `GET /api/v1/llm/status` (added Phase 3a: LLM mode, spend against the caps, per-model state and usage; no keys)
 - Docker healthcheck expects `GET /health`
 
 ### 5.8 Known gaps and issues [VERIFIED]
@@ -201,7 +202,7 @@ Timescale hypertables and tables: `PriceOHLCV`, `Fundamentals`, `InsiderTrade`, 
 10. **Stale docs:** `docs/archive/.planning/` describes a different stack. Ignore it.
 11. **Fragile model routing:** one env-configured free model for all personas; free slugs get retired often.
 12. **Fan-in has no timeout or partial result** (section 5.1), and there is no idempotency for duplicate opportunity ids.
-13. **Unpriced models bypass the spend cap** (section 5.3).
+13. **[FIXED in Phase 3a: unpriced models are refused before any request.]** **Unpriced models bypass the spend cap** (section 5.3).
 14. **Sentiment column is never populated; news keyword SQL is built by string interpolation** from env keywords.
 15. **Résumé wording risk:** claims such as "real-time macro data", "BUY/SELL/WAIT" (the code uses BUY/HOLD/PASS/WAIT), or "user enters a ticker" (not true yet) must match the code. Phase 18 includes a wording pass.
 
@@ -544,7 +545,7 @@ Controls:
   1. Provider side (hard backstop): a spending limit or prepaid balance of $20 per month, with auto top-up off.
   2. App monthly cap: about $18. At the cap, the app switches to free models with a visible warning (section 12.3).
   3. App daily cap: about $1, so one bad day cannot burn the month.
-  4. Tiers and modes: at 60% of a cap, log and alert the owner; at 80%, soft degrade (cheaper standard model, cached results first for repeat tickers, fewer personas if needed); at 100%, switch to the **free tier** and warn the user (DEGRADED mode); if free capacity is also exhausted, serve cached results only (CACHE_ONLY mode).
+  4. Modes: driven by the free chain's availability and spend caps (if a paid model is in the chain): NORMAL when the primary chain model is available, DEGRADED when the primary is cooling down, unavailable, or over a spend cap while another chain model can serve, and CACHE_ONLY when no chain model is available. Paid models are skipped at 100% of either cap while free models continue unaffected.
   5. Per-visitor and per-IP limits on briefs.
 - API responses carry `llm_mode` (`normal`, `degraded`, `cache_only`) and `degraded_reason`. The frontend shows a visible warning in the last two modes, and outputs produced in degraded mode are labelled.
 - The existing default daily cap in the code is $10, which is incompatible with this budget. Phase 1 replaces it through settings; Phase 3a implements the monthly cap and tiers.
@@ -594,8 +595,9 @@ Config holds, per model: id, provider, tier, price (cache-hit input, cache-miss 
 ### 12.3 Modes [PROPOSED, built in Phase 3a]
 Modes are driven by provider quota, because the chain is free; spend caps only come into play if a paid lane is enabled.
 - **NORMAL:** the chain has quota; calls go to the primary and fail over along the chain.
-- **DEGRADED:** the chain is running short of quota (repeated rate-limit or quota errors push calls onto later fallback models), at 100% of a cap if a paid lane is enabled, or manually. Exact triggers are set in Phase 3a. The API reports `llm_mode` and `degraded_reason`, and the frontend shows a visible warning.
+- **DEGRADED:** the chain is running short of quota (repeated rate-limit or quota errors push calls onto later fallback models), at 100% of a cap if a paid lane is enabled, or manually. The API reports `llm_mode` and `degraded_reason`, and the frontend shows a visible warning.
 - **CACHE_ONLY:** the last cached brief is served with its "as of" time when every model in the chain is out of quota.
+- As built in Phase 3a (`get_llm_mode` in `app/llm/gateway.py`): NORMAL when the first chain model is available; DEGRADED when it is cooling down, marked unavailable, or (if paid) over a spend cap while another chain model is available, with a reason such as "primary nvidia:moonshotai/kimi-k3.1-pro cooling down until 14:05 UTC (rate_limit)"; CACHE_ONLY when no chain model is available or none is configured. Rolling rate-limit windows do not change the mode, because the gateway waits for them. Not built yet: the manual kill switch, the 60% and 80% tiers, serving cached briefs, and `llm_mode` on brief responses (it is on `GET /api/v1/llm/status` only).
 - A manual kill switch overrides everything.
 - Spend is recorded from provider usage fields (including cache hit and miss, and peak and off-peak) in Redis plus a monthly ledger in Postgres. The app cap sits below the provider-side limit, so the app degrades gracefully before a provider cuts the key.
 - Evals (Phase 14) include the free tier, so degraded-mode quality is measured and documented.
@@ -621,7 +623,7 @@ The final models are chosen late from eval data, but the app is made model-agnos
 **Selection criteria:** valid structured-JSON rate, tool-calling support, price per million tokens, rate limits under concurrency, context window, data-use policy (no training on prompts), and uptime.
 
 ### 12.6 Current provider chain [DECIDED December 2026]
-One chain of free-tier models for every role, primary first. Primary is `AGENT_PROVIDER`/`AGENT_MODEL`; the rest is `LLM_FALLBACK_MODELS` (defaults in `app/core/config.py`; limits and per-model request defaults in `MODEL_CATALOG`). Keys: `NVIDIA_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`. Failover along the chain is not built yet (Phase 3a); today only the primary is called.
+One chain of free-tier models for every role, primary first. Primary is `AGENT_PROVIDER`/`AGENT_MODEL`; the rest is `LLM_FALLBACK_MODELS` (defaults in `app/core/config.py`; limits and per-model request defaults in `MODEL_CATALOG`). Keys: `NVIDIA_API_KEY`, `GEMINI_API_KEY`. Every request has a timeout of `LLM_CALL_TIMEOUT_SECONDS` (default 60), and each failure is raised as an `LLMCallError` with a `kind` (rate limit, transient, model gone, auth, bad request, bad output, config). Persona calls fail over along the chain (`app/llm/gateway.py`): every call starts at the top; a 429 cools the model down for its Retry-After (else `LLM_COOLDOWN_DEFAULT_SECONDS`); a transient error is retried once, and `LLM_BREAKER_FAILURES` in a row cool it down for `LLM_BREAKER_OPEN_SECONDS`; a retired model is skipped for `LLM_UNAVAILABLE_HOURS`, an auth failure for 24 hours. State is shared by all workers in Redis (`llm:state:{provider}:{model}`). Before each request, a client-side limiter (`app/llm/limiter.py`) checks rolling per-minute and per-day request and token windows per model and per provider (NVIDIA's 40/min is treated as account-wide) and skips a model that would exceed them; if every model is skipped this way, the call waits for the first window to free (up to `LLM_LIMITER_MAX_WAIT_SECONDS`) and tries once more. At most `LLM_MAX_CONCURRENCY` calls run at once across all workers. Spend fails closed: a model without a price in `MODEL_CATALOG` is dropped from the chain (logged as an error) and refused by `llm_call`. Before a paid request, its estimated cost (prompt characters / 4 in, `max_tokens` out, at the catalog price) is reserved in the daily and monthly Redis counters (`llm:spend:YYYY-MM-DD`, `llm:spend:month:YYYY-MM`, 40-day expiry) and settled to the actual cost afterwards, so parallel calls cannot jointly overshoot; a paid model whose estimate would cross `LLM_DAILY_CAP_USD` or `LLM_MONTHLY_CAP_USD` is skipped, and free models are never blocked by the caps. When no model is available the persona task retries once the earliest cooldown ends (15 to 120 seconds). `GET /api/v1/llm/status` reports the mode (section 12.3), spend against both caps, and each chain model's state and rolling-window usage against its recorded limits.
 
 1. `nvidia:moonshotai/kimi-k3.1-pro` (primary)
 2. `nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b`
@@ -629,17 +631,25 @@ One chain of free-tier models for every role, primary first. Primary is `AGENT_P
 4. `google:gemini-4-hydrogen`
 5. `google:gemini-3.8-flash`
 6. `google:gemini-3.5-flash-lite`
-7. `groq:qwen/qwen3.8-27b`
-8. `groq:openai/gpt-oss-120b`
 
 | Models | Requests/min | Requests/day | Tokens/min | Tokens/day |
 |---|---|---|---|---|
 | NVIDIA (all three) | 40 | not recorded | not recorded | not recorded |
 | `gemini-4-hydrogen`, `gemini-3.8-flash` | 5 | 20 | 250,000 (input) | not recorded |
 | `gemini-3.5-flash-lite` | 15 | 500 | 250,000 (input) | not recorded |
-| Groq (both) | 30 | 1,000 | 8,000 | 200,000 |
 
 Limits are from the provider dashboards (December 2026) and change without notice. `backend/scripts/check_models.py` checks that each chain model is listed and answers (run inside the api container: `python -m scripts.check_models`).
+
+### 12.7 LLM gateway modules and Redis keys [VERIFIED]
+- `app/llm/gateway.py`: resolves the ordered chain per role, walks it from the top on every call, applies per-error-kind failover/cooldown/circuit-breaker rules, skips paid models over a cap, and computes `LLMMode` (`NORMAL`, `DEGRADED`, `CACHE_ONLY`) plus `degraded_reason`.
+- `app/llm/limiter.py`: client-side rolling-window rate limiter (rpm, rpd, tpm, tpd per model and per provider) and global concurrency semaphore with expiring leases.
+- `app/llm/health.py`: queries `GET {base_url}/models` for each provider with a key (no completions); used by the 6-hour Celery beat task `app.tasks.llm_health_check.run` and by `backend/scripts/check_models.py`. Marks unlisted chain models unavailable until the next check, clears them when listed again, and leaves state untouched on list errors. Exposed on `GET /api/v1/llm/status`.
+- **Redis keys:**
+  - `llm:state:{provider}:{model}` — hash with `status`, `until`, `consecutive_failures`, `last_error_kind`, `updated_at` (7-day TTL).
+  - `llm:rl:model:{provider}:{model}:req`, `llm:rl:model:{provider}:{model}:tok`, `llm:rl:provider:{provider}:req`, `llm:rl:provider:{provider}:tok` — sorted sets for rolling 60s and 24h windows (24h+60s TTL).
+  - `llm:concurrency` — sorted set of active call leases scored by expiry epoch.
+  - `llm:spend:YYYY-MM-DD` (25-hour TTL) and `llm:spend:month:YYYY-MM` (40-day TTL) — atomic reserve-and-settle USD spend counters.
+  - `llm:health:last_check` — JSON with `last_checked_at` and `missing` models (7-day TTL).
 
 ---
 
@@ -649,11 +659,11 @@ Limits are from the provider dashboards (December 2026) and change without notic
 
 ### Milestone A: Foundation
 
-**Phase 1: Repo hygiene and configuration.** Docs are already placed (AGENTS.md and PROJECT_CONTEXT.md at the root, old planning docs in `docs/archive/`). Done: moved `HEDGEFUND_AI_PROJECT_GUIDE.md` into `docs/`; deleted the stray empty root `package-lock.json`; moved `frontend/broll/` (marketing video assets, not part of the app) to `docs/assets/broll/`; added `.env.example` and confirmed `.env` stays git-ignored; created a central settings module (`app/core/config.py`, pydantic-settings) that also holds the LLM settings (standard and free model tiers, per-model prices and capabilities, fallback chains, optional per-role overrides) and the budget caps (monthly and daily, replacing the old $10/day default); removed the six duplicated watchlist defaults; fixed stale docstrings (for example "7 personas", "five agents"). No logic changes. Exit: one config source; app boots with docker compose; behavior unchanged.
+**Phase 1: Repo hygiene and configuration. [DONE]** Docs are already placed (AGENTS.md and PROJECT_CONTEXT.md at the root, old planning docs in `docs/archive/`). Done: moved `HEDGEFUND_AI_PROJECT_GUIDE.md` into `docs/`; deleted the stray empty root `package-lock.json`; moved `frontend/broll/` (marketing video assets, not part of the app) to `docs/assets/broll/`; added `.env.example` and confirmed `.env` stays git-ignored; created a central settings module (`app/core/config.py`, pydantic-settings) that also holds the LLM settings (free provider chain, per-model prices and capabilities, fallback chain, optional per-role overrides) and the budget caps (monthly and daily, replacing the old $10/day default); removed the six duplicated watchlist defaults; fixed stale docstrings (for example "7 personas", "five agents"). No logic changes. Exit: one config source; app boots with docker compose; behavior unchanged.
 
 **Phase 2: Test and CI scaffolding. [DONE]** pytest, ruff, mypy (lenient), GitHub Actions. Characterization unit tests for the deterministic core: five detectors (with fixtures or a fake DB), scorer, quality gate, partitioner, committee, variance, asymmetric, CIO, spend tracker. Exit: CI green; core covered. Done: dev tooling and `backend/pyproject.toml`; characterization unit tests for the scorer, quality gate, partitioner, committee, variance, asymmetric and CIO logic; detector tests against a real test-only TimescaleDB; tests for configuration, the model catalog, the spend tracker, the LLM wrapper and the Redis client; CI running lint, every test (including `db`) and mypy; docs synced to the free provider chain. No app behavior changed. Questionable current behaviors are pinned in tests with `# NOTE:` comments for later phases. Layout in section 11.1.
 
-**Phase 3a: LLM gateway.** Failover along the provider chain (section 12.6): retry 429, 5xx and timeouts with backoff, then fail over to the next model; never retry 404, 410, 400, 401 or 403 (mark the model unavailable and fail over immediately). Add a per-call timeout, per-model cooldowns, a shared rate limiter, and a daily model health check (building on `backend/scripts/check_models.py`). Also the budget governor (monthly and daily caps, soft degrade at 80%, automatic switch to the free tier with a user-visible warning at 100%, cache-only if free capacity is also gone, and `llm_mode` in API responses; see sections 11.6 and 12.3). The Celery worker and beat stay stopped until this phase lands. Exit: a dead or rate-limited model no longer fails a run; tests prove it.
+**Phase 3a: LLM gateway. [DONE]** Ordered failover along the free provider chain (section 12.6): per-call timeout, error classification, per-model cooldowns and circuit breaker in Redis, client-side rolling-window rate limiter (per-model and per-provider) with a global concurrency cap, fail-closed unpriced-model checks, atomic reserve-and-settle spend tracking for daily and monthly caps (paid models skipped at the cap; free models unaffected), quota- and availability-based modes (`NORMAL`, `DEGRADED`, `CACHE_ONLY`), `GET /api/v1/llm/status`, and a 6-hour Celery beat model catalog health check (`app.llm.health`, shared with `backend/scripts/check_models.py`). Exit: a dead or rate-limited model no longer fails a run; tests prove it.
 
 **Phase 3b: Pipeline reliability.** Fan-in timeout and partial-committee fallback, idempotency for duplicate opportunities, safer queue consumer, retry and error events, `/health` and readiness, parameterized news keyword SQL. Also split `tasks/analyse_opportunity.py` (about 650 lines mixing model routing, DB context building, the persona task, fan-in, the committee run, and the queue consumer) into focused modules and keep Celery tasks thin. Do the split only now, because Phase 2 tests exist to protect it. Configure application logging so INFO startup lines (API-key checks, routing table) are visible. Fix compose startup ordering on a fresh database volume (the API health check fails on first start and the workers only start on a second `docker compose up`). Pin or lock all backend dependencies for reproducible builds. Exit: a failed persona no longer blocks results; tests prove it.
 

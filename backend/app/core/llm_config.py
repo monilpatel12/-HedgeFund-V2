@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
-Provider = Literal["deepseek", "openrouter", "nvidia", "google", "groq"]
+Provider = Literal["deepseek", "openrouter", "nvidia", "google"]
 Tier = Literal["premium", "standard", "free"]
 DataUse = Literal["may_train", "no_training", "unknown"]
 
@@ -199,23 +199,15 @@ _MODELS: tuple[ModelSpec, ...] = (
         data_use="may_train",
         rate_limits=RateLimits(rpm=15, rpd=500, tpm=250_000),
     ),
-    ModelSpec(
-        id="qwen/qwen3.8-27b",
-        provider="groq",
-        tier="free",
-        price=ModelPrice(input_cache_miss=0.0, output=0.0),
-        rate_limits=RateLimits(rpm=30, rpd=1_000, tpm=8_000, tpd=200_000),
-    ),
-    ModelSpec(
-        id="openai/gpt-oss-120b",
-        provider="groq",
-        tier="free",
-        price=ModelPrice(input_cache_miss=0.0, output=0.0),
-        rate_limits=RateLimits(rpm=30, rpd=1_000, tpm=8_000, tpd=200_000),
-    ),
 )
 
 MODEL_CATALOG: dict[str, ModelSpec] = {m.id: m for m in _MODELS}
+
+# Quotas shared by every model of a provider, enforced on top of each model's own rate_limits.
+# NVIDIA's 40 requests per minute may apply to the whole account rather than per model.
+PROVIDER_RATE_LIMITS: dict[str, RateLimits] = {
+    "nvidia": RateLimits(rpm=40),
+}
 
 
 def get_model_price(model_id: str) -> ModelPrice | None:

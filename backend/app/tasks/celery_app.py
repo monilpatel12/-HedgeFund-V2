@@ -19,6 +19,7 @@ app = Celery(
         "app.tasks.ingest_macro",
         "app.tasks.scan_market",
         "app.tasks.analyse_opportunity",
+        "app.tasks.llm_health_check",
     ],
 )
 
@@ -54,6 +55,10 @@ app.conf.update(
         "scan-market": {
             "task": "app.tasks.scan_market.run",
             "schedule": SCAN_INTERVAL,  # default 900s, configurable via SCAN_INTERVAL_SECONDS
+        },
+        "llm-health-check": {
+            "task": "app.tasks.llm_health_check.run",
+            "schedule": 6 * 3600,  # every 6 hours
         },
     },
 )

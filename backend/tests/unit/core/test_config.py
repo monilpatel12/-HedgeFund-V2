@@ -16,8 +16,6 @@ DEFAULT_FALLBACK_CHAIN = [
     ("google", "gemini-4-hydrogen"),
     ("google", "gemini-3.8-flash"),
     ("google", "gemini-3.5-flash-lite"),
-    ("groq", "qwen/qwen3.8-27b"),
-    ("groq", "openai/gpt-oss-120b"),
 ]
 
 
@@ -55,10 +53,17 @@ def test_defaults(make_settings) -> None:
     assert s.agent_model == "moonshotai/kimi-k3.1-pro"
     assert s.llm_daily_cap_usd == 1.00
     assert s.llm_monthly_cap_usd == 18.00
+    assert s.llm_call_timeout_seconds == 60.0
+    assert s.llm_cooldown_default_seconds == 60.0
+    assert s.llm_breaker_failures == 3
+    assert s.llm_breaker_open_seconds == 120.0
+    assert s.llm_unavailable_hours == 6.0
+    assert s.llm_limiter_max_wait_seconds == 60.0
+    assert s.llm_max_concurrency == 4
     assert s.fallback_models == DEFAULT_FALLBACK_CHAIN
 
 
-@pytest.mark.parametrize("provider", ["deepseek", "openrouter", "nvidia", "google", "groq"])
+@pytest.mark.parametrize("provider", ["deepseek", "openrouter", "nvidia", "google"])
 def test_api_keys_default_to_none(make_settings, provider: str) -> None:
     assert make_settings().api_key_for(provider) is None
 
@@ -190,19 +195,59 @@ def test_signal_weights_are_not_validated(make_settings) -> None:
     assert s.signal_weights["news_catalyst"] == 5.0
 
 
-@pytest.mark.parametrize("name", ["WEIGHT_VOLUME_SPIKE", "SCAN_INTERVAL_SECONDS", "LLM_DAILY_CAP_USD"])
+@pytest.mark.parametrize(
+    "name", ["WEIGHT_VOLUME_SPIKE", "SCAN_INTERVAL_SECONDS", "LLM_DAILY_CAP_USD", "LLM_CALL_TIMEOUT_SECONDS"],
+)
 def test_non_numeric_values_are_rejected(make_settings, name: str) -> None:
     with pytest.raises(ValidationError):
         make_settings(**{name: "lots"})
+
+
+def test_llm_call_timeout_is_read_from_the_environment(make_settings) -> None:
+    assert make_settings(LLM_CALL_TIMEOUT_SECONDS="12.5").llm_call_timeout_seconds == 12.5
+
+
+@pytest.mark.parametrize("value", ["0", "-5"])
+def test_llm_call_timeout_must_be_positive(make_settings, value: str) -> None:
+    with pytest.raises(ValidationError):
+        make_settings(LLM_CALL_TIMEOUT_SECONDS=value)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["LLM_COOLDOWN_DEFAULT_SECONDS", "LLM_BREAKER_FAILURES", "LLM_BREAKER_OPEN_SECONDS", "LLM_UNAVAILABLE_HOURS"],
+)
+def test_failover_settings_must_be_positive(make_settings, name: str) -> None:
+    with pytest.raises(ValidationError):
+        make_settings(**{name: "0"})
+
+
+def test_limiter_settings_are_validated(make_settings) -> None:
+    assert make_settings(LLM_LIMITER_MAX_WAIT_SECONDS="0").llm_limiter_max_wait_seconds == 0.0
+    assert make_settings(LLM_MAX_CONCURRENCY="10").llm_max_concurrency == 10
+    with pytest.raises(ValidationError):
+        make_settings(LLM_MAX_CONCURRENCY="0")
+    with pytest.raises(ValidationError):
+        make_settings(LLM_LIMITER_MAX_WAIT_SECONDS="-1")
+
+
+def test_failover_settings_are_read_from_the_environment(make_settings) -> None:
+    s = make_settings(
+        LLM_COOLDOWN_DEFAULT_SECONDS="30", LLM_BREAKER_FAILURES="5",
+        LLM_BREAKER_OPEN_SECONDS="300", LLM_UNAVAILABLE_HOURS="1.5",
+    )
+
+    assert (s.llm_cooldown_default_seconds, s.llm_breaker_failures) == (30.0, 5)
+    assert (s.llm_breaker_open_seconds, s.llm_unavailable_hours) == (300.0, 1.5)
 
 
 # --- Fallback model list and role overrides ---
 
 
 def test_fallback_models_parse_and_trim(make_settings) -> None:
-    s = make_settings(LLM_FALLBACK_MODELS=" groq : qwen/qwen3.8-27b , , google:gemini-3.8-flash,")
+    s = make_settings(LLM_FALLBACK_MODELS=" nvidia : minimaxai/minimax-m3.1-flash , , google:gemini-3.8-flash,")
 
-    assert s.fallback_models == [("groq", "qwen/qwen3.8-27b"), ("google", "gemini-3.8-flash")]
+    assert s.fallback_models == [("nvidia", "minimaxai/minimax-m3.1-flash"), ("google", "gemini-3.8-flash")]
 
 
 def test_fallback_model_ids_may_contain_colons(make_settings) -> None:
@@ -247,7 +292,6 @@ def test_malformed_role_override_raises_on_use(make_settings) -> None:
         ("openrouter", "OPENROUTER_API_KEY"),
         ("nvidia", "NVIDIA_API_KEY"),
         ("google", "GEMINI_API_KEY"),
-        ("groq", "GROQ_API_KEY"),
     ],
 )
 def test_api_key_for_each_provider(make_settings, provider: str, env_name: str) -> None:
@@ -279,7 +323,7 @@ def test_invalid_agent_provider_is_rejected(make_settings, value: str) -> None:
         make_settings(AGENT_PROVIDER=value)
 
 
-@pytest.mark.parametrize("value", ["deepseek", "openrouter", "nvidia", "google", "groq"])
+@pytest.mark.parametrize("value", ["deepseek", "openrouter", "nvidia", "google"])
 def test_valid_agent_providers(make_settings, value: str) -> None:
     assert make_settings(AGENT_PROVIDER=value).agent_provider == value
 
@@ -306,7 +350,6 @@ SECRETS = {
     "POSTGRES_PASSWORD": "pg-secret-456",
     "NVIDIA_API_KEY": "nvapi-secret-789",
     "GEMINI_API_KEY": "gemini-secret-abc",
-    "GROQ_API_KEY": "groq-secret-def",
     "DEEPSEEK_API_KEY": "deepseek-secret-ghi",
     "OPENROUTER_API_KEY": "or-secret-jkl",
     "MASSIVE_API_KEY": "massive-secret-mno",
@@ -322,7 +365,8 @@ SECRETS = {
 def test_secrets_are_masked_when_printed(make_settings, render) -> None:
     text = render(make_settings(**SECRETS))
 
-    for secret in ("db-secret-123", "pg-secret-456", "789", "abc", "def", "ghi", "jkl", "mno", "pqr"):
+    # Full values, not suffixes: a short suffix such as "def" also matches setting names.
+    for secret in ("db-secret-123", *(v for k, v in SECRETS.items() if k != "DATABASE_URL")):
         assert secret not in text
 
 

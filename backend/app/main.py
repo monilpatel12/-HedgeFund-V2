@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from app.core.config import get_settings
 from app.routers.pipeline import router as pipeline_router
 from app.routers.events import router as events_router
+from app.routers.llm import router as llm_router
 from app.routers.opportunities import router as opportunities_router
 from app.routers.signals import router as signals_router
 from app.tasks.analyse_opportunity import PERSONA_MODEL_MAP
@@ -84,3 +85,4 @@ app.include_router(signals_router)
 app.include_router(events_router)
 app.include_router(opportunities_router)
 app.include_router(pipeline_router)
+app.include_router(llm_router)

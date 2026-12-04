@@ -18,6 +18,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -29,6 +31,7 @@ from app.connectors.macro_connector import MacroConnector
 from app.core.config import get_settings
 from app.core.redis_client import sync_client
 from app.events.publisher import publish_event
+from app.llm.exceptions import AllModelsUnavailableError
 from app.signals.queue import OPP_QUEUE_KEY
 from app.tasks.celery_app import app
 
@@ -90,6 +93,17 @@ def get_persona_model_config(persona_name: str) -> tuple[str, str]:
 # ---------------------------------------------------------------------------
 # Internal helper
 # ---------------------------------------------------------------------------
+
+_RETRY_MIN_SECONDS = 15
+_RETRY_MAX_SECONDS = 120
+
+
+def _retry_countdown(exc: AllModelsUnavailableError, now: float | None = None) -> int:
+    """Seconds until the earliest model cooldown ends, clamped to [15, 120]; 15 if none is cooling down."""
+    if exc.earliest_until is None:
+        return _RETRY_MIN_SECONDS
+    remaining = exc.earliest_until - (time.time() if now is None else now)
+    return int(min(max(math.ceil(remaining), _RETRY_MIN_SECONDS), _RETRY_MAX_SECONDS))
 
 
 def _run_graph_sync(
@@ -189,13 +203,23 @@ def run_persona_agent(
                 provider=provider,
                 model=model,
             )
-        except Exception as exc:
+        except AllModelsUnavailableError as exc:
+            countdown = _retry_countdown(exc)
+            logger.warning(
+                "run_persona_agent for %s/%s: no LLM model available — retrying in %ds",
+                opportunity_id,
+                persona_name,
+                countdown,
+            )
+            raise self.retry(exc=exc, countdown=countdown)
+        except Exception:
+            # Every other failure (a single model's error, budget, bad data) is not fixed by waiting.
             logger.exception(
-                "run_persona_agent failed for %s/%s — retrying",
+                "run_persona_agent failed for %s/%s — not retrying",
                 opportunity_id,
                 persona_name,
             )
-            raise self.retry(exc=exc, countdown=30)
+            raise
 
         # Persist verdict to Redis hash (key: verdicts:<opportunity_id>)
         r.hset(

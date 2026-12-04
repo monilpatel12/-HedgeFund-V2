@@ -102,11 +102,11 @@ Report: files created, behaviors that look wrong (file and line), anything notic
 ```text
 Read AGENTS.md first. Phase 2, prompt 2.5 of 5 (last): documentation fixes only. Windows machine. Do not change any code except one docstring named below.
 
-1. AGENTS.md section 2 item 3: the real stack is Vite + React, with the NVIDIA, Google and Groq model chain (not "DeepSeek/OpenRouter"), yfinance, and 7 personas moving to 4.
+1. AGENTS.md section 2 item 3: the real stack is Vite + React, with the NVIDIA and Google model chain (not "DeepSeek/OpenRouter"), yfinance, and 7 personas moving to 4.
 2. PROJECT_CONTEXT.md section 12: rewrite subsections 12.2, 12.4 and 12.5 so they match the current design: one free provider chain for every role; paid tiers are an optional, currently unused future lane; modes are quota-based (NORMAL, DEGRADED, CACHE_ONLY); remove statements that describe a paid standard tier or OpenRouter as the free lane. Keep the facts about free-tier terms and limits.
 3. PROJECT_CONTEXT.md section 11.1: describe the real test layout (tests/unit, tests/db, factories, fixtures, markers, CI).
 4. PROJECT_CONTEXT.md section 13: mark Phase 2 as done.
-5. backend/app/llm/wrapper.py: update only the module docstring so it lists the real providers (NVIDIA, Google, Groq, DeepSeek, OpenRouter) and the real default model. No code changes.
+5. backend/app/llm/wrapper.py: update only the module docstring so it lists the real providers (NVIDIA, Google, DeepSeek, OpenRouter) and the real default model. No code changes.
 
 Constraints: minimal edits; no rewrites of unrelated sections.
 Acceptance: `cd backend; pytest -q` and `ruff check .` still pass.

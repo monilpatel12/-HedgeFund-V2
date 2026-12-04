@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from datetime import UTC, datetime
 
@@ -6,6 +7,7 @@ import pytest
 
 from app.core.config import get_settings
 from app.llm import spend_tracker
+from app.llm.exceptions import BudgetExceededError, UnknownModelError
 from app.llm.spend_tracker import DEFAULT_DAILY_LIMIT_USD, SpendTracker, calculate_call_cost
 
 TODAY = datetime(2026, 12, 2, 23, 59, 59, tzinfo=UTC)
@@ -70,17 +72,17 @@ def test_cache_hit_and_off_peak_rates_are_not_used() -> None:
     assert calculate_call_cost("deepseek-flash", 1_000_000, 0) == pytest.approx(0.30)
 
 
-def test_unpriced_model_costs_zero_and_warns(caplog: pytest.LogCaptureFixture) -> None:
-    # NOTE: an unpriced model records $0.00, so its spend is invisible to the daily cap
-    # (app/llm/spend_tracker.py:57-64). Phase 3a is scheduled to fix this.
-    with caplog.at_level(logging.WARNING, logger="app.llm.spend_tracker"):
-        cost = calculate_call_cost("some-new-model", 1_000_000, 1_000_000)
+def test_unpriced_model_raises() -> None:
+    with pytest.raises(UnknownModelError, match="some-new-model") as excinfo:
+        calculate_call_cost("some-new-model", 1_000_000, 1_000_000)
 
-    assert cost == 0.0
-    assert len(caplog.records) == 1
-    assert caplog.records[0].levelno == logging.WARNING
-    assert "some-new-model" in caplog.records[0].getMessage()
-    assert "not in pricing table" in caplog.records[0].getMessage()
+    assert excinfo.value.model == "some-new-model"
+
+
+def test_is_free() -> None:
+    assert spend_tracker.is_free("moonshotai/kimi-k3.1-pro")
+    assert not spend_tracker.is_free("deepseek-flash")
+    assert not spend_tracker.is_free("some-new-model")
 
 
 def test_priced_model_does_not_warn(caplog: pytest.LogCaptureFixture) -> None:
@@ -224,6 +226,122 @@ async def test_async_cap(clock, redis_async) -> None:
 
     assert await tracker.async_check_budget(0.25) == (True, 0.25)
     assert await tracker.async_check_budget(0.5) == (False, 0.25)
+
+
+MONTH_KEY = "llm:spend:month:2026-12"
+
+
+async def test_reserve_adds_to_day_and_month(clock, redis_async) -> None:
+    tracker = SpendTracker(redis_async, daily_limit_usd=1.0, monthly_limit_usd=10.0)
+
+    reservation = await tracker.async_reserve(0.25)
+
+    assert (reservation.day_key, reservation.month_key) == (TODAY_KEY, MONTH_KEY)
+    assert float(await redis_async.get(TODAY_KEY)) == 0.25
+    assert float(await redis_async.get(MONTH_KEY)) == 0.25
+    assert await redis_async.ttl(MONTH_KEY) == 40 * 86_400
+
+
+async def test_settle_replaces_the_estimate(clock, redis_async) -> None:
+    tracker = SpendTracker(redis_async, daily_limit_usd=1.0, monthly_limit_usd=10.0)
+    reservation = await tracker.async_reserve(0.25)
+
+    await tracker.async_settle(reservation, 0.05)
+
+    assert await tracker.async_get_current_spend() == pytest.approx(0.05)
+    assert await tracker.async_get_month_spend() == pytest.approx(0.05)
+
+
+async def test_settle_uses_the_reservation_day_after_midnight(clock, redis_async) -> None:
+    tracker = SpendTracker(redis_async, daily_limit_usd=1.0, monthly_limit_usd=10.0)
+    reservation = await tracker.async_reserve(0.25)
+    clock.current = TOMORROW
+
+    await tracker.async_settle(reservation, 0.0)
+
+    assert float(await redis_async.get(TODAY_KEY)) == pytest.approx(0.0)
+    assert await tracker.async_get_current_spend() == 0.0
+
+
+async def test_reserve_over_the_daily_cap_is_refused_and_rolled_back(clock, redis_async) -> None:
+    tracker = SpendTracker(redis_async, daily_limit_usd=1.0, monthly_limit_usd=10.0)
+    await tracker.async_reserve(0.75)
+
+    with pytest.raises(BudgetExceededError) as excinfo:
+        await tracker.async_reserve(0.5)
+
+    assert (excinfo.value.period, excinfo.value.limit_usd) == ("daily", 1.0)
+    assert excinfo.value.current_spend_usd == pytest.approx(0.75)
+    assert await tracker.async_get_current_spend() == pytest.approx(0.75)
+    assert await tracker.async_get_month_spend() == pytest.approx(0.75)
+
+
+async def test_reserve_over_the_monthly_cap_is_refused(clock, redis_async) -> None:
+    await redis_async.set(MONTH_KEY, "9.9")
+    tracker = SpendTracker(redis_async, daily_limit_usd=1.0, monthly_limit_usd=10.0)
+
+    with pytest.raises(BudgetExceededError) as excinfo:
+        await tracker.async_reserve(0.2)
+
+    assert (excinfo.value.period, excinfo.value.limit_usd) == ("monthly", 10.0)
+    assert await tracker.async_get_month_spend() == pytest.approx(9.9)
+    assert await tracker.async_get_current_spend() == pytest.approx(0.0)
+
+
+async def test_reserve_exactly_to_the_cap_is_allowed(clock, redis_async) -> None:
+    tracker = SpendTracker(redis_async, daily_limit_usd=0.3, monthly_limit_usd=10.0)
+    for _ in range(3):
+        await tracker.async_reserve(0.1)  # 0.1 + 0.1 + 0.1 is 0.30000000000000004 in floating point
+
+    assert await tracker.async_over_cap() == "daily"
+
+
+async def test_zero_reservation_is_free_even_over_the_cap(clock, redis_async) -> None:
+    await redis_async.set(TODAY_KEY, "5")
+    tracker = SpendTracker(redis_async, daily_limit_usd=1.0)
+
+    reservation = await tracker.async_reserve(0.0)
+    await tracker.async_settle(reservation, 0.0)
+
+    assert reservation.amount_usd == 0.0
+    assert await tracker.async_can_afford(0.0)
+    assert await tracker.async_get_current_spend() == 5.0
+
+
+async def test_parallel_reservations_never_overshoot(clock) -> None:
+    server = fakeredis.FakeServer()
+    trackers = [
+        SpendTracker(fakeredis.FakeAsyncRedis(server=server), daily_limit_usd=1.0, monthly_limit_usd=10.0)
+        for _ in range(10)
+    ]
+
+    async def one(tracker: SpendTracker) -> bool:
+        try:
+            await tracker.async_reserve(0.3)
+        except BudgetExceededError:
+            return False
+        return True
+
+    granted = await asyncio.gather(*(one(t) for t in trackers))
+
+    assert sum(granted) == 3
+    assert await trackers[0].async_get_current_spend() == pytest.approx(0.9)
+
+
+async def test_can_afford_and_over_cap(clock, redis_async) -> None:
+    tracker = SpendTracker(redis_async, daily_limit_usd=1.0, monthly_limit_usd=10.0)
+    await tracker.async_reserve(0.9)
+
+    assert await tracker.async_can_afford(0.1)
+    assert not await tracker.async_can_afford(0.2)
+    assert await tracker.async_over_cap() is None
+
+    await redis_async.set(MONTH_KEY, "10")
+    assert await tracker.async_over_cap() == "monthly"
+
+
+def test_monthly_cap_defaults_to_the_setting() -> None:
+    assert SpendTracker(fakeredis.FakeRedis()).monthly_limit_usd == get_settings().llm_monthly_cap_usd == 18.0
 
 
 async def test_async_daily_summary(clock, redis_async) -> None:

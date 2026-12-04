@@ -19,7 +19,7 @@ from typing import Literal, get_args
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-ProviderType = Literal["deepseek", "openrouter", "nvidia", "google", "groq"]
+ProviderType = Literal["deepseek", "openrouter", "nvidia", "google"]
 LLMRole = Literal["persona", "extractor", "explainer", "summarizer"]
 
 
@@ -91,7 +91,23 @@ class Settings(BaseSettings):
     openrouter_api_key: SecretStr | None = None
     nvidia_api_key: SecretStr | None = None
     gemini_api_key: SecretStr | None = None
-    groq_api_key: SecretStr | None = None
+    # Per-request timeout for every LLM call, in seconds.
+    llm_call_timeout_seconds: float = Field(default=60.0, gt=0)
+
+    # --- LLM failover (app/llm/gateway.py) ---
+    # Cooldown after a 429 that carries no Retry-After header.
+    llm_cooldown_default_seconds: float = Field(default=60.0, gt=0)
+    # Consecutive transient failures (each after its one retry) that open the breaker, and for how long.
+    llm_breaker_failures: int = Field(default=3, ge=1)
+    llm_breaker_open_seconds: float = Field(default=120.0, gt=0)
+    # How long a retired model (404, 410, unknown-model 400) is skipped.
+    llm_unavailable_hours: float = Field(default=6.0, gt=0)
+
+    # --- LLM client-side rate limiting (app/llm/limiter.py) ---
+    # Longest wait for a rate-limit window, or for a concurrency slot, before giving up.
+    llm_limiter_max_wait_seconds: float = Field(default=60.0, ge=0)
+    # LLM calls in flight at once across all workers.
+    llm_max_concurrency: int = Field(default=4, ge=1)
 
     # --- LLM spend caps (USD) ---
     llm_daily_cap_usd: float = 1.00
@@ -107,9 +123,7 @@ class Settings(BaseSettings):
         "nvidia:minimaxai/minimax-m3.1-flash,"
         "google:gemini-4-hydrogen,"
         "google:gemini-3.8-flash,"
-        "google:gemini-3.5-flash-lite,"
-        "groq:qwen/qwen3.8-27b,"
-        "groq:openai/gpt-oss-120b"
+        "google:gemini-3.5-flash-lite"
     )
     llm_model_persona: str | None = None
     llm_model_extractor: str | None = None
@@ -167,7 +181,6 @@ class Settings(BaseSettings):
             "openrouter": self.openrouter_api_key,
             "nvidia": self.nvidia_api_key,
             "google": self.gemini_api_key,
-            "groq": self.groq_api_key,
         }
         if provider not in keys:
             raise ValueError(f"Unknown provider: {provider}")
