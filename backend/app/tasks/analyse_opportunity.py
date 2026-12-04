@@ -23,8 +23,6 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-import redis
-
 from app.agents.graph import PERSONA_GRAPH
 from app.agents.schemas import AgentVerdict
 from app.connectors.macro_connector import MacroConnector
@@ -37,7 +35,6 @@ from app.tasks.celery_app import app
 
 logger = logging.getLogger(__name__)
 
-_REDIS_URL = get_settings().redis_url.get_secret_value()
 _BLPOP_TIMEOUT_SECONDS = 30
 
 AGENTS = ["buffett", "munger", "ackman", "cohen", "dalio", "soros", "druckenmiller"]
@@ -109,7 +106,6 @@ def _retry_countdown(exc: AllModelsUnavailableError, now: float | None = None) -
 def _run_graph_sync(
     persona_name: str,
     data_context: dict[str, Any],
-    redis_url: str,
     provider: str,
     model: str,
 ) -> dict[str, Any]:
@@ -123,7 +119,6 @@ def _run_graph_sync(
         persona_name: One of the persona names in AGENTS.
         data_context: Full opportunity dict; the graph's DataPartitioner filters
             per-persona before the LLM call.
-        redis_url: Redis connection URL passed into the graph state.
         provider: LLM provider - "deepseek" or "openrouter".
         model: Model string to use for the LLM call.
 
@@ -136,7 +131,6 @@ def _run_graph_sync(
             {
                 "persona_name": persona_name,
                 "data_context": data_context,
-                "redis_url": redis_url,
                 "provider": provider,
                 "model": model,
                 "verdict": None,
@@ -184,7 +178,7 @@ def run_persona_agent(
     # Look up provider and model for this persona
     provider, model = get_persona_model_config(persona_name)
     
-    r = redis.from_url(_REDIS_URL)
+    r = sync_client()
     try:
         # Extract ticker from compound opportunity_id (ticker:detected_at)
         ticker = opportunity_id.split(":", 1)[0] if ":" in opportunity_id else opportunity_id
@@ -198,8 +192,7 @@ def run_persona_agent(
         try:
             verdict_dict = _run_graph_sync(
                 persona_name, 
-                data_context, 
-                _REDIS_URL,
+                data_context,
                 provider=provider,
                 model=model,
             )
@@ -382,7 +375,7 @@ def _restructure_for_partitioner(opportunity: dict) -> dict:
     # Provides VIX, treasury yields, yield curve, S&P 500 change, DXY, crude oil
     # Critical data for Soros and Druckenmiller personas
     # ------------------------------------------------------------------
-    r = redis.from_url(_REDIS_URL)
+    r = sync_client()
     try:
         macro_connector = MacroConnector(r)
         macro_indicators = macro_connector.get_indicators()
@@ -454,7 +447,7 @@ def fan_out(self, opportunity: dict) -> None:
 
     # Store full opportunity in Redis so run_committee can load it without
     # re-deserialising from the queue or relying on task arguments.
-    r = redis.from_url(_REDIS_URL)
+    r = sync_client()
     try:
         r.set(
             f"opportunity:{opportunity_id}",
@@ -530,7 +523,7 @@ def run_committee(self, opportunity_id: str) -> None:
     from app.db.engine import SyncSessionLocal
     from app.db.models import AgentVerdictRecord, CIODecisionRecord
 
-    r = redis.from_url(_REDIS_URL)
+    r = sync_client()
     try:
         # ------------------------------------------------------------------
         # 1 & 2. Load and parse verdicts

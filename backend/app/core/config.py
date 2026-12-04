@@ -50,6 +50,8 @@ class Settings(BaseSettings):
 
     # --- Infrastructure ---
     database_url: SecretStr
+    # Root log level for the API, Celery worker and beat (app/core/logging.py).
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     # Secret because the URL may carry a password (redis://:pw@host).
     redis_url: SecretStr = SecretStr("redis://redis:6379/0")
     # Read by docker-compose for the timescaledb service; the app itself uses DATABASE_URL.
@@ -141,6 +143,11 @@ class Settings(BaseSettings):
     # --- Data provider keys (connectors present but unused) ---
     massive_api_key: SecretStr | None = None
     fmp_api_key: SecretStr | None = None
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _upper_log_level(cls, value: object) -> object:
+        return value.strip().upper() if isinstance(value, str) else value
 
     @field_validator("sector_map_json")
     @classmethod

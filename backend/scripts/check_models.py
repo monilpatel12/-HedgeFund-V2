@@ -15,10 +15,9 @@ import asyncio
 import sys
 import time
 
-import redis.asyncio as aioredis
-
 from app.core.config import get_settings
 from app.core.llm_config import MODEL_CATALOG
+from app.core.redis_client import async_client
 from app.llm.exceptions import LLMCallError
 from app.llm.health import LIST_TIMEOUT_SECONDS, check_catalog_models
 from app.llm.wrapper import PROVIDER_CONFIG, llm_call
@@ -93,7 +92,7 @@ async def main() -> int:
     settings = get_settings()
     chain = _configured_chain()
     primary = chain[0]
-    redis_client = aioredis.from_url(settings.redis_url.get_secret_value())
+    redis_client = async_client()
     pacer = _Pacer()
     rows: list[list[str]] = []
     primary_ok = False

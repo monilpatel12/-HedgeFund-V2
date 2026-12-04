@@ -10,9 +10,8 @@ import json
 import logging
 from datetime import datetime, timezone
 
-import redis
-
 from app.core.config import get_settings
+from app.core.redis_client import sync_client
 from app.db.engine import SyncSessionLocal
 from app.db.models import DetectedSignal
 from app.signals.detectors.insider_cluster import detect_insider_cluster
@@ -27,7 +26,6 @@ from app.tasks.celery_app import app
 
 logger = logging.getLogger(__name__)
 
-_REDIS_URL = get_settings().redis_url.get_secret_value()
 _INSTRUMENTATION_TTL = 3600  # 1 hour
 
 
@@ -38,7 +36,7 @@ def _parse_watchlist() -> list[str]:
 @app.task(name="app.tasks.scan_market.run", bind=True, max_retries=2)
 def run(self) -> dict:  # type: ignore[override]
     """Scan watchlist tickers, detect signals, score, gate, and persist."""
-    r = redis.from_url(_REDIS_URL)
+    r = sync_client()
 
     watchlist = _parse_watchlist()
     passed = 0

@@ -10,11 +10,10 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
 
-import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-from app.core.config import get_settings
+from app.core.redis_client import async_client
 from app.llm import gateway, health, limiter
 from app.llm.spend_tracker import SpendTracker, is_free
 
@@ -22,7 +21,7 @@ router = APIRouter(prefix="/api/v1/llm", tags=["llm"])
 
 
 async def get_redis() -> AsyncIterator[Any]:
-    client = aioredis.from_url(get_settings().redis_url.get_secret_value())
+    client = async_client()
     try:
         yield client
     finally:

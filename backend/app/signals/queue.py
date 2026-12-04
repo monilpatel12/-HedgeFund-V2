@@ -11,7 +11,6 @@ import redis
 
 from app.core.config import get_settings
 
-_REDIS_URL = get_settings().redis_url.get_secret_value()
 _DEDUP_TTL_SECONDS = get_settings().opportunity_dedup_ttl_seconds
 
 OPP_QUEUE_KEY = "opportunity_queue"

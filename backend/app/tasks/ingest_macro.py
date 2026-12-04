@@ -11,15 +11,12 @@ from __future__ import annotations
 
 import logging
 
-import redis
-
 from app.connectors.macro_connector import MacroConnector
-from app.core.config import get_settings
+from app.core.redis_client import sync_client
 from app.tasks.celery_app import app
 
 logger = logging.getLogger(__name__)
 
-_REDIS_URL = get_settings().redis_url.get_secret_value()
 
 
 @app.task(name="app.tasks.ingest_macro.run", bind=True, max_retries=2)
@@ -28,7 +25,7 @@ def run(self) -> dict:
     
     Returns a summary dict with fetch status and key values.
     """
-    r = redis.from_url(_REDIS_URL)
+    r = sync_client()
     
     try:
         connector = MacroConnector(r)

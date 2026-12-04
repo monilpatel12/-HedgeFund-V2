@@ -367,7 +367,7 @@ Sources: live and historical market data (SQL on TimescaleDB), news corpus (hybr
 Data must be fresh enough to matter, but free tiers are limited. So: **demand-driven, market-hours-aware, tiered polling**, plus event-triggered analysis.
 
 - **Active tickers:** a Redis set with TTL. A ticker is active when a user requested it or pinned it recently. Only active tickers are polled frequently. Everything else is cold (daily or on-demand).
-- **Market hours aware:** poll fast during US/TSX hours and pre-market. Slow down or stop overnight and weekends.
+- **Market hours aware:** poll fast during US/TSX hours and pre-market. Slow down or stop overnight and weekends. "Today" for daily price data is the date in `MARKET_TIMEZONE` (default `America/New_York`, set in `app/core/config.py`, `Settings.market_today()`), never the machine's local date.
 - **Event-triggered:** a new news item or a large price move for an active ticker triggers a scan immediately instead of waiting for the next sweep.
 - **Dedupe and cache:** dedupe news by URL/hash; cache provider responses in Redis with short TTLs; coalesce simultaneous requests for the same ticker.
 
@@ -531,6 +531,7 @@ Controls:
 
 - Tracing of every LLM and tool call (Langfuse or similar): inputs (redacted), outputs, tokens, cost, latency, step number.
 - Structured logs with request and opportunity ids.
+- Implemented (Phase 3b): `app/core/logging.py` configures logging once for the API, the Celery worker and beat: one line per record (time, level, logger name, message; tracebacks kept on the line), level from `LOG_LEVEL` (default `INFO`), uvicorn loggers routed through the same handler, and configured secrets masked in the output. Prompts, secrets and response bodies are never logged. Every Redis client is built by `app/core/redis_client.py` (`sync_client()`, `async_client()`) with explicit connect and read timeouts, health checks and retries; blocking reads (the BLPOP consumer, the SSE pub/sub poll) get a read timeout 10 s longer than their block time.
 - Metrics: provider error rates, cache hit rate, rate-limit headroom, queue depth, brief latency, spend per day.
 - Reliability: timeouts everywhere, retries with backoff and jitter, circuit breakers per provider, provider and model fallback chains, idempotent tasks, dedupe keys, health and readiness endpoints, graceful degradation (show partial brief with clear "unavailable" markers instead of failing).
 

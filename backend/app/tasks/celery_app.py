@@ -1,8 +1,9 @@
 from celery import Celery
 from celery.schedules import crontab
-from celery.signals import worker_ready
+from celery.signals import setup_logging, worker_ready
 
 from app.core.config import get_settings
+from app.core.logging import configure_logging
 
 REDIS_URL = get_settings().redis_url.get_secret_value()
 SCAN_INTERVAL = get_settings().scan_interval_seconds
@@ -62,6 +63,12 @@ app.conf.update(
         },
     },
 )
+
+
+@setup_logging.connect
+def _configure_celery_logging(**_kwargs) -> None:
+    """Use the app's logging setup in the worker and in beat (connecting this stops Celery's own)."""
+    configure_logging()
 
 
 @worker_ready.connect

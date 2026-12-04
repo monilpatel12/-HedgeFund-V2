@@ -12,6 +12,7 @@ from sqlalchemy import delete, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.redis_client import async_client
 from app.db.deps import get_session
 from app.db.models import AgentVerdictRecord, CIODecisionRecord, DetectedSignal
 from app.tasks.celery_app import app as celery_app
@@ -20,7 +21,6 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/pipeline", tags=["pipeline"])
 
-_REDIS_URL = get_settings().redis_url.get_secret_value()
 
 
 @router.post("/run")
@@ -77,9 +77,7 @@ async def run_pipeline(
 @router.get("/status")
 async def pipeline_status() -> dict:
     """Check pipeline health — last scan time, data freshness, queue depth."""
-    import redis.asyncio as aioredis
-
-    r = aioredis.from_url(_REDIS_URL)
+    r = async_client()
     try:
         last_scan = await r.get("scanner:last_scan_at")
         pass_rate = await r.get("scanner:last_pass_rate")

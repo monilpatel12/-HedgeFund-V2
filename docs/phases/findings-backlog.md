@@ -20,9 +20,10 @@ Suggested location: `docs/phases/findings-backlog.md`
 
 ## Phase 3b: Pipeline reliability and config hardening
 - Fan-in has no timeout or partial result; no idempotency for duplicate opportunities.
-- Ten Redis clients still use plain `from_url` without explicit timeouts (graph.py:55, scan_market.py:41, ingest_macro.py:31, analyse_opportunity.py x4, routers/pipeline.py, events.py, demo.py). Use the shared helper.
+- [DONE] Ten Redis clients still use plain `from_url` without explicit timeouts (graph.py:55, scan_market.py:41, ingest_macro.py:31, analyse_opportunity.py x4, routers/pipeline.py, events.py, demo.py). Use the shared helper.
 - Most dependencies in requirements.txt are unpinned. Pin or lock them.
-- Logging is not configured; compose startup ordering fails on a fresh volume.
+- [DONE] Logging is not configured (`app/core/logging.py`, `LOG_LEVEL`).
+- Compose startup ordering fails on a fresh volume.
 - [DONE] SQL is built from strings in `detectors/insider_cluster.py:19` and `news_catalyst.py:25`. Use bound parameters.
 - Migrations never create the TimescaleDB extension. Add `CREATE EXTENSION IF NOT EXISTS`.
 - [DONE] Scorer raises KeyError on an unknown signal type (`signals/scorer.py:32`). Now logged with weight 0.

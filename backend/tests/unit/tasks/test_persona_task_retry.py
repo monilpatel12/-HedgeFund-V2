@@ -60,7 +60,7 @@ class TaskHarness:
 @pytest.fixture
 def harness(monkeypatch: pytest.MonkeyPatch) -> TaskHarness:
     h = TaskHarness()
-    monkeypatch.setattr(ao.redis, "from_url", lambda *_a, **_k: h.redis)
+    monkeypatch.setattr(ao, "sync_client", lambda *_a, **_k: h.redis)
     monkeypatch.setattr(ao, "publish_event", lambda _client, name, _payload: h.events.append(name))
     monkeypatch.setattr(ao, "_run_graph_sync", h.run_graph)
     monkeypatch.setattr(ao.run_persona_agent, "retry", h.retry)

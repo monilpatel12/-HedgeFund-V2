@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.core.config import get_settings
+from app.core.logging import configure_logging
 from app.routers.pipeline import router as pipeline_router
 from app.routers.events import router as events_router
 from app.routers.llm import router as llm_router
@@ -63,6 +64,7 @@ def _run_historical_backfill() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup
+    configure_logging()
     _check_api_keys()
     _log_routing_table()
     _run_historical_backfill()

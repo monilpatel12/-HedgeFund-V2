@@ -4,15 +4,13 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-import redis.asyncio as aioredis
-
-from app.core.config import get_settings
+from app.core.redis_client import async_client
 from app.llm.health import run_health_check
 from app.tasks.celery_app import app
 
 
 async def _run() -> dict[str, Any]:
-    redis_client = aioredis.from_url(get_settings().redis_url.get_secret_value())
+    redis_client = async_client()
     try:
         return await run_health_check(redis_client)
     finally:

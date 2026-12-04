@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
+from app.core.redis_client import async_client
 from app.db.deps import get_session
 from app.db.models import AgentVerdictRecord, CIODecisionRecord, DetectedSignal
 
@@ -24,7 +24,6 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/demo", tags=["demo"])
 
-_REDIS_URL = get_settings().redis_url.get_secret_value()
 
 
 # ── Sample data ──────────────────────────────────────────────────────────────
@@ -134,9 +133,7 @@ async def _publish(r, event_type: str, payload: dict):
 @router.post("/run")
 async def run_demo(session: AsyncSession = Depends(get_session)):
     """Simulate a full pipeline run for 2-3 tickers with realistic delays."""
-    import redis.asyncio as aioredis
-
-    r = aioredis.from_url(_REDIS_URL)
+    r = async_client()
     now = datetime.now(timezone.utc)
     results = []
 

@@ -10,21 +10,22 @@ Events published by Celery workers (publisher.py):
 """
 from __future__ import annotations
 
-import asyncio  # noqa: F401 — available for future generator sleep patterns
 import logging
 
 from fastapi import APIRouter
 from sse_starlette.sse import EventSourceResponse
 
-import redis.asyncio as aioredis
-
-from app.core.config import get_settings
+from app.core.redis_client import async_client
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/events", tags=["events"])
 
-_REDIS_URL = get_settings().redis_url.get_secret_value()
+EVENTS_CHANNEL = "pipeline:events"
+# Longest wait for one pub/sub message before polling again. The client's read
+# timeout is set above it (async_client(max_block_seconds=...)), so a quiet
+# channel is never mistaken for a dead connection.
+SSE_POLL_SECONDS = 15.0
 
 
 @router.get("/stream")
@@ -39,20 +40,23 @@ async def stream_pipeline_events() -> EventSourceResponse:
     """
 
     async def event_generator():
-        r = aioredis.from_url(_REDIS_URL)
+        r = async_client(max_block_seconds=SSE_POLL_SECONDS)
         pubsub = r.pubsub()
-        await pubsub.subscribe("pipeline:events")
-        logger.info("SSE client subscribed to pipeline:events")
+        await pubsub.subscribe(EVENTS_CHANNEL)
+        logger.info("SSE client subscribed to %s", EVENTS_CHANNEL)
         try:
-            async for message in pubsub.listen():
-                if message["type"] == "message":
-                    data = message["data"]
-                    if isinstance(data, bytes):
-                        data = data.decode("utf-8")
-                    yield {"event": "pipeline", "data": data}
+            while True:
+                message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=SSE_POLL_SECONDS)
+                if message is None or message["type"] != "message":
+                    continue
+                data = message["data"]
+                if isinstance(data, bytes):
+                    data = data.decode("utf-8")
+                yield {"event": "pipeline", "data": data}
         finally:
-            await pubsub.unsubscribe("pipeline:events")
+            await pubsub.unsubscribe(EVENTS_CHANNEL)
+            await pubsub.aclose()
             await r.aclose()
-            logger.info("SSE client disconnected from pipeline:events")
+            logger.info("SSE client disconnected from %s", EVENTS_CHANNEL)
 
     return EventSourceResponse(event_generator())

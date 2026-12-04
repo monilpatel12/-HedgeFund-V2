@@ -6,7 +6,7 @@ from synchronous Celery tasks.
 Graph topology: START -> run_persona -> END
 
 The run_persona node:
-1. Creates an async Redis client from state["redis_url"].
+1. Creates an async Redis client with app.core.redis_client.async_client().
 2. Calls llm_call_with_persona_parsed to get a validated AgentVerdict.
 3. Closes the Redis client.
 4. Returns {"verdict": <AgentVerdict>}.
@@ -26,7 +26,6 @@ class AgentState(TypedDict):
 
     persona_name: One of {"buffett", "munger", "ackman", "cohen", "dalio", "soros", "druckenmiller"}.
     data_context: Full financial data dict — partitioner will filter per-persona.
-    redis_url: Redis connection URL string (e.g. "redis://localhost:6379/0").
     provider: LLM provider - "deepseek" or "openrouter".
     model: Model string to use for the LLM call.
     verdict: Populated by run_persona_node; None on entry.
@@ -34,7 +33,6 @@ class AgentState(TypedDict):
 
     persona_name: str
     data_context: dict[str, Any]
-    redis_url: str
     provider: Literal["deepseek", "openrouter"]
     model: str
     verdict: Optional[AgentVerdict]
@@ -48,11 +46,10 @@ async def run_persona_node(state: AgentState) -> dict[str, Any]:
     otherwise create a cycle if wrapper imported graph at module level).
     """
     # Deferred imports to avoid circular dependency
-    import redis.asyncio as aioredis
-
+    from app.core.redis_client import async_client
     from app.llm.wrapper import llm_call_with_persona_parsed
 
-    redis_client = aioredis.from_url(state["redis_url"])
+    redis_client = async_client()
     try:
         verdict = await llm_call_with_persona_parsed(
             persona_name=state["persona_name"],
