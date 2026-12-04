@@ -72,6 +72,12 @@ Suggested location: `docs/phases/findings-backlog.md`
 - [DONE 3b.6: circuit breaker counts every transient error within a window; the retry is skipped once the breaker is open] First end-to-end run (3b.5): the primary `nvidia:moonshotai/kimi-k3.1-pro` failed 3 times in a row (transient) and was then rate limited within two minutes; 6 of 7 personas were served by the fallback `nemotron-3.5-super-vl-120b-a12b`. Measure primary reliability and latency before keeping it first in the chain.
 - [DONE 3b.6] `GET /api/v1/llm/status` shows the stored per-model `status` (for example `cooldown`) after its `until` has passed, because `routers/llm.py` does not compare `until` with the current time. Routing and `mode` do compare it, so only the display is stale. Report `ok` (or an `expired` flag) once `until` is past.
 
+## Phase 15: Observability and hardening
+Gateway race findings from the 3b.6 rerun (GOOG, 4 December 2026):
+- A success clears a cooldown that was set while the call was running. `mark_ok` resets the model's state unconditionally. In the GOOG run, buffett's kimi call had started before kimi's 429 cooldown was set; its success at 19:57:21 cleared that cooldown about 24 s early, so dalio tried kimi again (a transient error, then a 429). A success should only clear state written before its call started.
+- Model state is checked before waiting for a call slot (`LLM_MAX_CONCURRENCY`, up to `LLM_LIMITER_MAX_WAIT_SECONDS`, 60 s) and not re-checked after. A call can therefore use a model that went into cooldown while it waited. Re-check the state once the slot is acquired.
+- kimi (`nvidia:moonshotai/kimi-k3.1-pro`) returns 429s at about 8 requests per minute, well below the 40 rpm recorded in `MODEL_CATALOG`. Check NVIDIA's docs for its real limit (per model, per account, or token-based) and set it in the catalog.
+
 ## Cleanup (any quiet moment)
 - [DONE 3b.6: `backend/.dockerignore`] No `.dockerignore` in `backend/`: the build context was about 475 MB (likely `backend/.venv`), and `COPY . .` puts it in every image.
 - The Celery worker runs as root (Celery's security warning at startup); `celery_beat` does not stop within compose's 10 s and is killed (exit 137).
