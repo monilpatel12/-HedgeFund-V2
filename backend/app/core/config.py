@@ -91,6 +91,12 @@ class Settings(BaseSettings):
     # IANA zone that defines "today" for daily price data (see market_today).
     market_timezone: str = "America/New_York"
 
+    # --- Persona fan-in (app/tasks/analyse_opportunity.py) ---
+    # How long after fan-out the committee waits for persona verdicts before deciding on what it has.
+    persona_fanin_timeout_seconds: float = Field(default=600.0, gt=0)
+    # Fewest verdicts the committee runs on. None: a majority of the configured personas.
+    persona_min_quorum: int | None = Field(default=None, ge=1)
+
     # --- Committee analysis ---
     agent_variance_threshold: float = 8.0
 

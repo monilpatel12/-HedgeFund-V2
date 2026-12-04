@@ -105,9 +105,12 @@ scan_market (every SCAN_INTERVAL_SECONDS, default 900)
         |
         v
 consume_queue (long-running Celery task, BLPOP) -> fan_out
-  fan_out stores the opportunity in Redis and dispatches one Celery task per persona in AGENTS
+  fan_out claims the idempotency key (Redis SET NX + unique row in opportunity_runs; duplicates are skipped),
+    stores the opportunity in Redis, dispatches one Celery task per persona in AGENTS,
+    and schedules finalize_fan_in PERSONA_FANIN_TIMEOUT_SECONDS ahead
   run_persona_agent x N (parallel, partitioned data, see 5.4): verdict saved to a Redis hash, HINCRBY fan-in counter
-  the last persona to finish (counter >= AGENT_COUNT) triggers run_committee
+  the last persona to finish (counter >= AGENT_COUNT) or the deadline, whichever claims first, triggers run_committee
+  run_committee: fewer than PERSONA_MIN_QUORUM verdicts -> run marked failed (reason recorded); otherwise
   -> committee (regime-weighted aggregation, variance check, dissent, WAIT rule, asymmetric flag)
   -> CIO (deterministic rules, no LLM)
   -> persisted + events published via Redis -> SSE (/api/v1/events/stream)
@@ -119,7 +122,8 @@ React Flow UI
 Important implementation details [VERIFIED]:
 - **Price ingestion fetches daily bars only** (`history(start=yesterday, end=today)`, default daily interval). The 5-minute schedule refreshes daily bars; there is no intraday data today.
 - **Fan-in uses a Redis HINCRBY counter**, not a Celery chord. `AGENT_COUNT = len(AGENTS)`, so the persona set is one list in `tasks/analyse_opportunity.py`.
-- Persona tasks retry up to 3 times (30 s countdown). If one fails permanently, the counter never reaches `AGENT_COUNT` and the committee never runs. There is no timeout or partial-committee fallback.
+- Persona tasks retry up to 3 times when no model is available (countdown 15 to 120 s); other errors fail at once. **[Phase 3b]** A persona that never reports no longer blocks the result: `fan_out` schedules `finalize_fan_in` `PERSONA_FANIN_TIMEOUT_SECONDS` (default 600) after fan-out. The last verdict or the deadline, whichever first claims `committee:claim:{opportunity_id}` (Redis SET NX), starts `run_committee`, so it runs once. With at least `PERSONA_MIN_QUORUM` verdicts (default: a majority of `AGENTS`, 4 of 7) the committee runs; if personas are missing the stored decision has `cio_decisions.is_partial = true` and `missing_personas` (JSON list), and `DECISION_MADE` carries `partial` and `missing_personas`. With fewer, the run is marked failed in `opportunity_runs` with the reason and an `ANALYSIS_FAILED` event is published. A crash inside the committee also marks the run failed.
+- **Idempotency [Phase 3b].** Key: `ticker:trading_day:sorted signal types` (trading day = date of `detected_at` in `MARKET_TIMEZONE`; scores are excluded because every scan re-detects the same signals with slightly different scores). `fan_out` claims it with Redis `SET NX` (`opp:analysis:{key}`, 26 h TTL) and then with a unique row in `opportunity_runs` (plain table, not a hypertable, so the key can be unique on its own; status `running`, `complete`, `partial` or `failed`). Either claim already held means a duplicate, which is skipped. This sits behind the scanner's existing per-ticker enqueue dedup (`opp:dedup:{ticker}`, `OPPORTUNITY_DEDUP_TTL_SECONDS`).
 - **Macro snapshot** is the latest daily close for `^VIX`, `^TNX`, `^IRX`, `DX-Y.NYB`, `^GSPC`, `CL=F`, cached in Redis (TTL 30 min), refreshed every 15 min. It is not real-time.
 - **News** comes only from yfinance `Ticker.news`. The `NewsItem.sentiment` column exists but nothing populates it. `news_catalyst` uses keyword `ILIKE` matching, with SQL assembled from env-configured keywords.
 - **Spend tracker:** [FIXED in Phase 3a] a model missing from `MODEL_CATALOG` used to record $0.00 with a warning and bypass the daily cap; it is now refused before any request (section 12.6).
@@ -177,7 +181,7 @@ Personas use real investors' names as stylistic lenses. Their output is role-pla
 
 ### 5.6 Database [VERIFIED]
 
-Timescale hypertables and tables: `PriceOHLCV`, `Fundamentals`, `InsiderTrade`, `NewsItem`, `DetectedSignal`, `AgentVerdictRecord`, `CIODecisionRecord`. Migrations: 0001 initial, 0002 detected_signals, 0003 agent_verdicts, 0004 timescaledb extension. `alembic/env.py` runs `CREATE EXTENSION IF NOT EXISTS timescaledb` before any revision, because 0001 already calls `create_hypertable()`; this keeps a fresh database working on any Postgres, not only the timescale image.
+Timescale hypertables and tables: `PriceOHLCV`, `Fundamentals`, `InsiderTrade`, `NewsItem`, `DetectedSignal`, `AgentVerdictRecord`, `CIODecisionRecord`. Migrations: 0001 initial, 0002 detected_signals, 0003 agent_verdicts, 0004 timescaledb extension, 0005 `cio_decisions.is_partial`/`missing_personas` and the `opportunity_runs` table. `alembic/env.py` runs `CREATE EXTENSION IF NOT EXISTS timescaledb` before any revision, because 0001 already calls `create_hypertable()`; this keeps a fresh database working on any Postgres, not only the timescale image.
 
 ### 5.7 API endpoints today [VERIFIED]
 
@@ -202,7 +206,7 @@ Timescale hypertables and tables: `PriceOHLCV`, `Fundamentals`, `InsiderTrade`, 
 9. **Demo endpoint is fake** (random verdicts), not representative for visitors.
 10. **Stale docs:** `docs/archive/.planning/` describes a different stack. Ignore it.
 11. **Fragile model routing:** one env-configured free model for all personas; free slugs get retired often.
-12. **Fan-in has no timeout or partial result** (section 5.1), and there is no idempotency for duplicate opportunity ids.
+12. **[FIXED in Phase 3b: fan-in deadline with quorum and partial results; idempotency key in Redis and opportunity_runs.]** **Fan-in has no timeout or partial result** (section 5.1), and there is no idempotency for duplicate opportunity ids.
 13. **[FIXED in Phase 3a: unpriced models are refused before any request.]** **Unpriced models bypass the spend cap** (section 5.3).
 14. **Sentiment column is never populated; news keyword SQL is built by string interpolation** from env keywords.
 15. **Résumé wording risk:** claims such as "real-time macro data", "BUY/SELL/WAIT" (the code uses BUY/HOLD/PASS/WAIT), or "user enters a ticker" (not true yet) must match the code. Phase 18 includes a wording pass.

@@ -1,8 +1,22 @@
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Integer, Numeric, String, Text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Date,
+    DateTime,
+    Identity,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -156,3 +170,36 @@ class CIODecisionRecord(Base):
     suggested_allocation_pct: Mapped[Decimal] = mapped_column(Numeric, nullable=False)
     final_verdict: Mapped[str] = mapped_column(String(10), nullable=False)
     decision_json: Mapped[str] = mapped_column(Text, nullable=False)
+    # True when the committee ran on fewer than all personas (fan-in timeout reached).
+    is_partial: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    # JSON list of personas whose verdicts were missing; NULL when none were.
+    missing_personas: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
+class OpportunityRun(Base):
+    """One analysis run per opportunity: idempotency claim and final status.
+
+    A plain table, not a hypertable, so idempotency_key can be unique on its own
+    (a hypertable's unique constraints must include its time column).
+    status: running, complete, partial (committee ran without every persona) or failed.
+    """
+
+    __tablename__ = "opportunity_runs"
+    __table_args__ = (
+        UniqueConstraint("idempotency_key", name="uq_opportunity_runs_idempotency_key"),
+        UniqueConstraint("opportunity_id", name="uq_opportunity_runs_opportunity_id"),
+        Index("ix_opportunity_runs_ticker_trading_day", "ticker", "trading_day"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    # ticker:trading_day:sorted signal types (see analyse_opportunity.idempotency_key).
+    idempotency_key: Mapped[str] = mapped_column(String(200), nullable=False)
+    opportunity_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    ticker: Mapped[str] = mapped_column(String(20), nullable=False)
+    trading_day: Mapped[date] = mapped_column(Date, nullable=False)
+    signal_types: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    missing_personas: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)

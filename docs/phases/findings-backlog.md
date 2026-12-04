@@ -19,7 +19,7 @@ Suggested location: `docs/phases/findings-backlog.md`
 - [DONE] The provider's 8,000 tokens-per-minute limit is below a persona-sized request, so the limiter always skipped its two chain models. Groq removed.
 
 ## Phase 3b: Pipeline reliability and config hardening
-- Fan-in has no timeout or partial result; no idempotency for duplicate opportunities.
+- [DONE] Fan-in has no timeout or partial result; no idempotency for duplicate opportunities. (Fan-in deadline with quorum, partial results recorded; idempotency key in Redis and `opportunity_runs`.)
 - [DONE] Ten Redis clients still use plain `from_url` without explicit timeouts (graph.py:55, scan_market.py:41, ingest_macro.py:31, analyse_opportunity.py x4, routers/pipeline.py, events.py, demo.py). Use the shared helper.
 - [DONE] Most dependencies in requirements.txt are unpinned. Pin or lock them.
 - [DONE] Logging is not configured (`app/core/logging.py`, `LOG_LEVEL`).

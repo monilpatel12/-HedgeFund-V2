@@ -6,11 +6,19 @@ Architecture:
                    Also stores the full opportunity dict in Redis for run_committee.
   run_persona_agent -- Invokes PERSONA_GRAPH, persists verdict to Redis hash,
                        increments atomic counter, publishes events.
-  run_committee  -- Triggered by last completing agent (counter == AGENT_COUNT); runs the full
-                    pipeline: asymmetric scoring → committee aggregation → CIO decision
-                    → DB persist → events → Redis cleanup.
+  finalize_fan_in -- Fan-in deadline, scheduled by fan_out PERSONA_FANIN_TIMEOUT_SECONDS ahead.
+  run_committee  -- Triggered by the last completing agent (counter == AGENT_COUNT) or by the
+                    deadline, whichever claims the committee first. With at least the quorum of
+                    verdicts it runs asymmetric scoring → committee aggregation → CIO decision
+                    → DB persist → events → Redis cleanup (partial if personas are missing);
+                    with fewer it marks the run failed.
 
-No Celery Chord is used. Fan-in is implemented via Redis HINCRBY counter.
+No Celery Chord is used. Fan-in is implemented via a Redis HINCRBY counter plus the deadline task;
+committee:claim:<opportunity_id> (SET NX) makes sure the committee runs once.
+
+Idempotency: fan_out claims idempotency_key(opportunity) (ticker, trading day, signal types) in
+Redis (SET NX with TTL) and in the opportunity_runs table (unique), so the same opportunity is
+never analysed twice concurrently or re-analysed the same trading day.
 """
 
 from __future__ import annotations
@@ -20,7 +28,7 @@ import json
 import logging
 import math
 import time
-from datetime import datetime, timezone
+from datetime import UTC, date, datetime, timezone
 from typing import Any
 
 from app.agents.graph import PERSONA_GRAPH
@@ -40,6 +48,8 @@ _BLPOP_TIMEOUT_SECONDS = 30
 AGENTS = ["buffett", "munger", "ackman", "cohen", "dalio", "soros", "druckenmiller"]
 AGENT_COUNT = len(AGENTS)
 VERDICT_TTL = 86400  # 24 hours
+# An idempotency key holds for longer than one trading day; the next day has a different key anyway.
+ANALYSIS_KEY_TTL_SECONDS = 26 * 3600
 
 # ---------------------------------------------------------------------------
 # Multi-provider LLM routing configuration
@@ -149,6 +159,95 @@ def _run_graph_sync(
 
 
 # ---------------------------------------------------------------------------
+# Fan-in quorum and idempotency
+# ---------------------------------------------------------------------------
+
+
+def min_quorum() -> int:
+    """Fewest verdicts the committee runs on: PERSONA_MIN_QUORUM, or a majority of AGENTS."""
+    configured = get_settings().persona_min_quorum
+    return min(configured or AGENT_COUNT // 2 + 1, AGENT_COUNT)
+
+
+def _signal_types(opportunity: dict) -> list[str]:
+    return sorted({str(s["signal_type"]) for s in opportunity.get("signals", []) if s.get("signal_type")})
+
+
+def _trading_day(opportunity: dict) -> date:
+    detected = datetime.fromisoformat(str(opportunity["detected_at"]))
+    if detected.tzinfo is None:
+        detected = detected.replace(tzinfo=UTC)
+    return get_settings().market_today(detected)
+
+
+def idempotency_key(opportunity: dict) -> str:
+    """ticker:trading_day:signal types, e.g. "NVDA:2026-12-04:price_breakout+volume_spike".
+
+    The trading day is the date of detected_at in MARKET_TIMEZONE. Scores are left out: the
+    scanner re-detects the same signals every few minutes with slightly different scores, and
+    that is the same opportunity. A new signal type the same day is a new opportunity.
+    """
+    signal_types = "+".join(_signal_types(opportunity)) or "none"
+    return f"{opportunity['ticker']}:{_trading_day(opportunity).isoformat()}:{signal_types}"
+
+
+def _claim_run(opportunity: dict, opportunity_id: str, key: str) -> bool:
+    """Insert the opportunity_runs row; False if the key (or the opportunity id) is already there."""
+    from sqlalchemy.dialects.postgresql import insert
+
+    from app.db.engine import SyncSessionLocal
+    from app.db.models import OpportunityRun
+
+    stmt = (
+        insert(OpportunityRun)
+        .values(
+            idempotency_key=key,
+            opportunity_id=opportunity_id,
+            ticker=opportunity["ticker"],
+            trading_day=_trading_day(opportunity),
+            signal_types=json.dumps(_signal_types(opportunity)),
+            status="running",
+        )
+        .on_conflict_do_nothing()
+        .returning(OpportunityRun.id)
+    )
+    with SyncSessionLocal() as session:
+        inserted = session.execute(stmt).scalar_one_or_none()
+        session.commit()
+    return inserted is not None
+
+
+def _finish_run(opportunity_id: str, status: str, missing: list[str], reason: str | None = None) -> None:
+    """Record the run's final status: complete, partial or failed."""
+    from sqlalchemy import update
+
+    from app.db.engine import SyncSessionLocal
+    from app.db.models import OpportunityRun
+
+    with SyncSessionLocal() as session:
+        session.execute(
+            update(OpportunityRun)
+            .where(OpportunityRun.opportunity_id == opportunity_id)
+            .values(
+                status=status,
+                missing_personas=json.dumps(missing) if missing else None,
+                reason=reason,
+                finished_at=datetime.now(UTC),
+            )
+        )
+        session.commit()
+
+
+def _claim_committee(r: Any, opportunity_id: str) -> bool:
+    """True for the first caller only (last verdict or deadline): that caller starts the committee."""
+    return bool(r.set(f"committee:claim:{opportunity_id}", "1", nx=True, ex=VERDICT_TTL))
+
+
+def _decode(value: Any) -> str:
+    return value.decode("utf-8") if isinstance(value, bytes) else str(value)
+
+
+# ---------------------------------------------------------------------------
 # Celery tasks
 # ---------------------------------------------------------------------------
 
@@ -246,7 +345,7 @@ def run_persona_agent(
             AGENT_COUNT,
         )
 
-        if completed >= AGENT_COUNT:
+        if completed >= AGENT_COUNT and _claim_committee(r, opportunity_id):
             logger.info("All agents complete for %s — triggering committee", opportunity_id)
             run_committee.delay(opportunity_id)
 
@@ -438,27 +537,78 @@ def fan_out(self, opportunity: dict) -> None:
         opportunity: Opportunity dict enqueued by Phase 2 scanner.
     """
     opportunity_id = f"{opportunity['ticker']}:{opportunity['detected_at']}"
+    key = idempotency_key(opportunity)
 
-    # Restructure into data-type keyed format so DataPartitioner can enforce
-    # information asymmetry per persona (AGNT-07).
-    data_context = _restructure_for_partitioner(opportunity)
-
-    logger.info("Fanning out to %d agents for %s", AGENT_COUNT, opportunity_id)
-
-    # Store full opportunity in Redis so run_committee can load it without
-    # re-deserialising from the queue or relying on task arguments.
     r = sync_client()
     try:
-        r.set(
-            f"opportunity:{opportunity_id}",
-            json.dumps(opportunity, default=str),
-            ex=VERDICT_TTL,
-        )
+        # Idempotency: Redis first (fast, atomic), then the unique row in opportunity_runs
+        # (survives a Redis flush). Either one already holding the key means a duplicate.
+        if not r.set(f"opp:analysis:{key}", opportunity_id, nx=True, ex=ANALYSIS_KEY_TTL_SECONDS):
+            logger.info("Duplicate opportunity %s (key %s) — already analysed today or in progress; skipped",
+                        opportunity_id, key)
+            return
+        try:
+            claimed = _claim_run(opportunity, opportunity_id, key)
+        except Exception:
+            r.delete(f"opp:analysis:{key}")  # let a later scan retry once the database is back
+            raise
+        if not claimed:
+            logger.info("Duplicate opportunity %s (key %s) — already recorded in opportunity_runs; skipped",
+                        opportunity_id, key)
+            return
+
+        try:
+            # Restructure into data-type keyed format so DataPartitioner can enforce
+            # information asymmetry per persona (AGNT-07).
+            data_context = _restructure_for_partitioner(opportunity)
+
+            logger.info("Fanning out to %d agents for %s (key %s)", AGENT_COUNT, opportunity_id, key)
+
+            # Store full opportunity in Redis so run_committee can load it without
+            # re-deserialising from the queue or relying on task arguments.
+            r.set(
+                f"opportunity:{opportunity_id}",
+                json.dumps(opportunity, default=str),
+                ex=VERDICT_TTL,
+            )
+
+            for persona in AGENTS:
+                run_persona_agent.delay(opportunity_id, persona, data_context)
+
+            # Fan-in deadline: the committee decides on what has arrived by then, so it never hangs.
+            finalize_fan_in.apply_async((opportunity_id,), countdown=get_settings().persona_fanin_timeout_seconds)
+        except Exception as exc:
+            _finish_run(opportunity_id, "failed", [], f"fan-out failed: {type(exc).__name__}: {exc}")
+            raise
     finally:
         r.close()
 
-    for persona in AGENTS:
-        run_persona_agent.delay(opportunity_id, persona, data_context)
+
+@app.task(
+    name="app.tasks.analyse_opportunity.finalize_fan_in",
+    bind=True,
+)
+def finalize_fan_in(self, opportunity_id: str) -> None:
+    """Fan-in deadline: start the committee on the verdicts received so far.
+
+    Does nothing if every persona already reported (the last one claimed the committee).
+    run_committee then decides: at least the quorum runs a partial committee, fewer fails the run.
+    """
+    r = sync_client()
+    try:
+        if not _claim_committee(r, opportunity_id):
+            return
+        received = len(r.hkeys(f"verdicts:{opportunity_id}"))
+        logger.warning(
+            "Fan-in deadline for %s after %gs: %d/%d verdicts received — starting committee",
+            opportunity_id,
+            get_settings().persona_fanin_timeout_seconds,
+            received,
+            AGENT_COUNT,
+        )
+        run_committee.delay(opportunity_id)
+    finally:
+        r.close()
 
 
 @app.task(
@@ -496,7 +646,11 @@ def consume_queue(self) -> None:
     bind=True,
 )
 def run_committee(self, opportunity_id: str) -> None:
-    """Aggregate all persona verdicts and produce a CIO decision.
+    """Aggregate the persona verdicts received and produce a CIO decision.
+
+    With fewer than min_quorum() verdicts the run is marked failed (opportunity_runs) and an
+    ANALYSIS_FAILED event is published instead. With fewer than AGENT_COUNT the result is
+    partial: cio_decisions.is_partial and missing_personas record it.
 
     Full pipeline (Plan 03-03):
     1. Load verdicts from Redis hash.
@@ -516,6 +670,17 @@ def run_committee(self, opportunity_id: str) -> None:
     Args:
         opportunity_id: Compound key ``ticker:detected_at``.
     """
+    r = sync_client()
+    try:
+        _run_committee(r, opportunity_id)
+    except Exception as exc:
+        _finish_run(opportunity_id, "failed", [], f"committee failed: {type(exc).__name__}: {exc}")
+        raise
+    finally:
+        r.close()
+
+
+def _run_committee(r: Any, opportunity_id: str) -> None:
     from app.analysis.asymmetric import evaluate_asymmetric
     from app.analysis.cio import make_cio_decision
     from app.analysis.committee import aggregate_committee
@@ -523,153 +688,178 @@ def run_committee(self, opportunity_id: str) -> None:
     from app.db.engine import SyncSessionLocal
     from app.db.models import AgentVerdictRecord, CIODecisionRecord
 
-    r = sync_client()
-    try:
-        # ------------------------------------------------------------------
-        # 1 & 2. Load and parse verdicts
-        # ------------------------------------------------------------------
-        raw_verdicts = r.hgetall(f"verdicts:{opportunity_id}")
-        verdicts = [
-            AgentVerdict(**json.loads(v)) for v in raw_verdicts.values()
-        ]
-
-        # ------------------------------------------------------------------
-        # 3. Variance check (warn only — do not block)
-        # ------------------------------------------------------------------
-        variance = compute_variance_score(verdicts)
-        valid = is_committee_valid(verdicts)
-
-        logger.info(
-            "Committee for %s — variance=%.2f valid=%s agents=%d",
-            opportunity_id,
-            variance,
-            valid,
-            len(verdicts),
+    # ------------------------------------------------------------------
+    # 1 & 2. Load and parse verdicts; check the quorum
+    # ------------------------------------------------------------------
+    raw_verdicts = {_decode(k): v for k, v in r.hgetall(f"verdicts:{opportunity_id}").items()}
+    missing = [p for p in AGENTS if p not in raw_verdicts]
+    quorum = min_quorum()
+    if len(raw_verdicts) < quorum:
+        reason = (
+            f"Only {len(raw_verdicts)} of {AGENT_COUNT} persona verdicts arrived within the fan-in "
+            f"timeout ({get_settings().persona_fanin_timeout_seconds:g}s); quorum is {quorum}. "
+            f"Missing: {', '.join(missing)}."
         )
-
-        if not valid:
-            logger.warning(
-                "Low variance detected for %s (%.2f) — agents may have converged "
-                "sycophantically; proceeding with analysis",
-                opportunity_id,
-                variance,
-            )
-
-        # ------------------------------------------------------------------
-        # 4. Load opportunity from Redis
-        # ------------------------------------------------------------------
-        raw_opportunity = r.get(f"opportunity:{opportunity_id}")
-        if raw_opportunity:
-            opportunity = json.loads(raw_opportunity)
-        else:
-            # Graceful degradation — reconstruct minimal dict from opportunity_id
-            logger.warning(
-                "Opportunity dict not found in Redis for %s — using minimal stub",
-                opportunity_id,
-            )
-            ticker, detected_at = opportunity_id.split(":", 1) if ":" in opportunity_id else (opportunity_id, "")
-            opportunity = {"ticker": ticker, "detected_at": detected_at}
-
-        # ------------------------------------------------------------------
-        # 5. Asymmetric scoring
-        # ------------------------------------------------------------------
-        asymmetric_result = evaluate_asymmetric(verdicts, opportunity)
-
-        # ------------------------------------------------------------------
-        # 6. Committee aggregation
-        # ------------------------------------------------------------------
-        report = aggregate_committee(opportunity_id, verdicts, opportunity, asymmetric_result)
-
-        # ------------------------------------------------------------------
-        # 7. Publish COMMITTEE_COMPLETE
-        # ------------------------------------------------------------------
-        publish_event(
-            r,
-            "COMMITTEE_COMPLETE",
-            {
-                "opportunity_id": opportunity_id,
-                "consensus": report.consensus,
-                "weighted_conviction": report.weighted_conviction,
-                "asymmetric_flag": report.asymmetric_flag,
-                "dissent_agents": report.dissent_agents,
-            },
-        )
-
-        # ------------------------------------------------------------------
-        # 8. CIO decision
-        # ------------------------------------------------------------------
-        decision = make_cio_decision(report)
-
-        # ------------------------------------------------------------------
-        # 9. Publish DECISION_MADE
-        # ------------------------------------------------------------------
-        # Extract ticker from compound opportunity_id (ticker:detected_at)
-        ticker = opportunity_id.split(":", 1)[0] if ":" in opportunity_id else opportunity_id
-
-        publish_event(
-            r,
-            "DECISION_MADE",
-            {
-                "opportunity_id": opportunity_id,
-                "ticker": ticker,
-                "decision": {
-                    "final_verdict": decision.final_verdict,
-                    "conviction_score": decision.conviction_score,
-                    "suggested_allocation_pct": decision.suggested_allocation_pct,
-                    "risk_rating": decision.risk_rating,
-                    "time_horizon": decision.time_horizon,
-                    "key_catalysts": decision.key_catalysts,
-                    "kill_conditions": decision.kill_conditions,
-                },
-                "verdicts": [v.model_dump() for v in verdicts],
-            },
-        )
-
-        # ------------------------------------------------------------------
-        # 10. Persist to DB via sync session
-        # ------------------------------------------------------------------
-        now = datetime.now(timezone.utc)
-
-        with SyncSessionLocal() as session:
-            # One AgentVerdictRecord row per persona
-            for v in verdicts:
-                record = AgentVerdictRecord(
-                    analysed_at=now,
-                    opportunity_id=opportunity_id,
-                    persona=v.persona,
-                    verdict=v.verdict,
-                    confidence=v.confidence,
-                    verdict_json=json.dumps(v.model_dump(), default=str),
-                )
-                session.merge(record)
-
-            # One CIODecisionRecord row per opportunity
-            cio_record = CIODecisionRecord(
-                decided_at=now,
-                opportunity_id=opportunity_id,
-                conviction_score=decision.conviction_score,
-                suggested_allocation_pct=decision.suggested_allocation_pct,
-                final_verdict=decision.final_verdict,
-                decision_json=json.dumps(decision.model_dump(), default=str),
-            )
-            session.merge(cio_record)
-            session.commit()
-
-        logger.info(
-            "Committee pipeline complete for %s — verdict=%s conviction=%d",
-            opportunity_id,
-            decision.final_verdict,
-            decision.conviction_score,
-        )
-
-        # ------------------------------------------------------------------
-        # 11. Clean up Redis keys
-        # ------------------------------------------------------------------
+        logger.error("Analysis failed for %s — %s", opportunity_id, reason)
+        _finish_run(opportunity_id, "failed", missing, reason)
+        publish_event(r, "ANALYSIS_FAILED", {"opportunity_id": opportunity_id, "reason": reason,
+                                             "missing_personas": missing})
         r.delete(
             f"verdicts:{opportunity_id}",
             f"verdicts_counter:{opportunity_id}",
             f"opportunity:{opportunity_id}",
         )
+        return
+    if missing:
+        logger.warning("Partial committee for %s: %d/%d verdicts, missing %s",
+                       opportunity_id, len(raw_verdicts), AGENT_COUNT, ", ".join(missing))
 
-    finally:
-        r.close()
+    verdicts = [
+        AgentVerdict(**json.loads(v)) for v in raw_verdicts.values()
+    ]
+
+    # ------------------------------------------------------------------
+    # 3. Variance check (warn only — do not block)
+    # ------------------------------------------------------------------
+    variance = compute_variance_score(verdicts)
+    valid = is_committee_valid(verdicts)
+
+    logger.info(
+        "Committee for %s — variance=%.2f valid=%s agents=%d",
+        opportunity_id,
+        variance,
+        valid,
+        len(verdicts),
+    )
+
+    if not valid:
+        logger.warning(
+            "Low variance detected for %s (%.2f) — agents may have converged "
+            "sycophantically; proceeding with analysis",
+            opportunity_id,
+            variance,
+        )
+
+    # ------------------------------------------------------------------
+    # 4. Load opportunity from Redis
+    # ------------------------------------------------------------------
+    raw_opportunity = r.get(f"opportunity:{opportunity_id}")
+    if raw_opportunity:
+        opportunity = json.loads(raw_opportunity)
+    else:
+        # Graceful degradation — reconstruct minimal dict from opportunity_id
+        logger.warning(
+            "Opportunity dict not found in Redis for %s — using minimal stub",
+            opportunity_id,
+        )
+        ticker, detected_at = opportunity_id.split(":", 1) if ":" in opportunity_id else (opportunity_id, "")
+        opportunity = {"ticker": ticker, "detected_at": detected_at}
+
+    # ------------------------------------------------------------------
+    # 5. Asymmetric scoring
+    # ------------------------------------------------------------------
+    asymmetric_result = evaluate_asymmetric(verdicts, opportunity)
+
+    # ------------------------------------------------------------------
+    # 6. Committee aggregation
+    # ------------------------------------------------------------------
+    report = aggregate_committee(opportunity_id, verdicts, opportunity, asymmetric_result)
+
+    # ------------------------------------------------------------------
+    # 7. Publish COMMITTEE_COMPLETE
+    # ------------------------------------------------------------------
+    publish_event(
+        r,
+        "COMMITTEE_COMPLETE",
+        {
+            "opportunity_id": opportunity_id,
+            "consensus": report.consensus,
+            "weighted_conviction": report.weighted_conviction,
+            "asymmetric_flag": report.asymmetric_flag,
+            "dissent_agents": report.dissent_agents,
+        },
+    )
+
+    # ------------------------------------------------------------------
+    # 8. CIO decision
+    # ------------------------------------------------------------------
+    decision = make_cio_decision(report)
+
+    # ------------------------------------------------------------------
+    # 9. Publish DECISION_MADE
+    # ------------------------------------------------------------------
+    # Extract ticker from compound opportunity_id (ticker:detected_at)
+    ticker = opportunity_id.split(":", 1)[0] if ":" in opportunity_id else opportunity_id
+
+    publish_event(
+        r,
+        "DECISION_MADE",
+        {
+            "opportunity_id": opportunity_id,
+            "ticker": ticker,
+            "decision": {
+                "final_verdict": decision.final_verdict,
+                "conviction_score": decision.conviction_score,
+                "suggested_allocation_pct": decision.suggested_allocation_pct,
+                "risk_rating": decision.risk_rating,
+                "time_horizon": decision.time_horizon,
+                "key_catalysts": decision.key_catalysts,
+                "kill_conditions": decision.kill_conditions,
+            },
+            "verdicts": [v.model_dump() for v in verdicts],
+            "partial": bool(missing),
+            "missing_personas": missing,
+        },
+    )
+
+    # ------------------------------------------------------------------
+    # 10. Persist to DB via sync session
+    # ------------------------------------------------------------------
+    now = datetime.now(timezone.utc)
+
+    with SyncSessionLocal() as session:
+        # One AgentVerdictRecord row per persona
+        for v in verdicts:
+            record = AgentVerdictRecord(
+                analysed_at=now,
+                opportunity_id=opportunity_id,
+                persona=v.persona,
+                verdict=v.verdict,
+                confidence=v.confidence,
+                verdict_json=json.dumps(v.model_dump(), default=str),
+            )
+            session.merge(record)
+
+        # One CIODecisionRecord row per opportunity
+        cio_record = CIODecisionRecord(
+            decided_at=now,
+            opportunity_id=opportunity_id,
+            conviction_score=decision.conviction_score,
+            suggested_allocation_pct=decision.suggested_allocation_pct,
+            final_verdict=decision.final_verdict,
+            decision_json=json.dumps(decision.model_dump(), default=str),
+            is_partial=bool(missing),
+            missing_personas=json.dumps(missing) if missing else None,
+        )
+        session.merge(cio_record)
+        session.commit()
+
+    _finish_run(opportunity_id, "partial" if missing else "complete", missing)
+
+    logger.info(
+        "Committee pipeline complete for %s — verdict=%s conviction=%d partial=%s",
+        opportunity_id,
+        decision.final_verdict,
+        decision.conviction_score,
+        bool(missing),
+    )
+
+    # ------------------------------------------------------------------
+    # 11. Clean up Redis keys (committee:claim stays until its TTL, so a late
+    #     verdict cannot start a second committee)
+    # ------------------------------------------------------------------
+    r.delete(
+        f"verdicts:{opportunity_id}",
+        f"verdicts_counter:{opportunity_id}",
+        f"opportunity:{opportunity_id}",
+    )

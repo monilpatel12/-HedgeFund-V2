@@ -33,8 +33,8 @@ def test_extension_is_created_before_the_first_hypertable() -> None:
     assert sql.index(EXTENSION_SQL) < sql.index("create_hypertable(")
 
 
-def test_revisions_form_one_line_ending_at_0004() -> None:
+def test_revisions_form_one_line() -> None:
     script = ScriptDirectory.from_config(_config())
 
-    assert script.get_heads() == ["0004"]
-    assert [rev.revision for rev in script.walk_revisions()] == ["0004", "0003", "0002", "0001"]
+    assert script.get_heads() == ["0005"]
+    assert [rev.revision for rev in script.walk_revisions()] == ["0005", "0004", "0003", "0002", "0001"]
