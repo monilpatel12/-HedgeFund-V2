@@ -40,11 +40,11 @@ Suggested location: `docs/phases/findings-backlog.md`
 - Found in the first end-to-end run (3b.5): 7 personas fan out against `LLM_MAX_CONCURRENCY=4`. A persona that waits more than `LLM_LIMITER_MAX_WAIT_SECONDS` (60 s) for a concurrency slot raises `AllModelsUnavailableError` (`concurrency_timeout`) and spends one of its 3 Celery retries (2 of 7 did). Under load this can exhaust retries and give partial results. Four personas reduce it; also consider queueing persona tasks per role instead of failing on the slot wait.
 - [DONE 4.1: `tests/unit/agents/test_persona_input_trace.py`] First, a diagnostic: `partition_for_persona` filters nothing on real snapshots and is reportedly not called in production. Trace where persona data is actually partitioned and prove with a test that, for example, Buffett's prompt contains no news.
 - [DONE 4.2: `agents/data_slices.py` allowlist, applied in `render_persona`] Partitioner uses a denylist, so unknown keys (including `composite_score`) reach every persona. Switch to an allowlist.
-- Consensus needs a fixed 4 votes; with 4 personas only unanimity counts. Use a majority of the verdicts received.
-- Conviction ignores vote direction (a 90% PASS committee can get MONITOR). Make it direction-aware.
-- Asymmetric flag fires on 3 of 7 votes; redefine for 4.
-- Tie for second place is broken by dictionary order; chaos keywords match inside words ("war" in "software"); `round()` uses half-to-even at tier edges.
-- Variance flags committees of 0 or 1 verdicts as "converged sycophantically".
+- [DONE 4.4: strict majority of the verdicts received, else SPLIT] Consensus needs a fixed 4 votes; with 4 personas only unanimity counts. Use a majority of the verdicts received.
+- [DONE 4.4: BUY +1, PASS -1, HOLD and WAIT 0, floored at 0] Conviction ignores vote direction (a 90% PASS committee can get MONITOR). Make it direction-aware.
+- [DONE 4.4: BUY share >= 0.75 and average >= 70, from config] Asymmetric flag fires on 3 of 7 votes; redefine for 4.
+- [DONE 4.4: ranked by votes, total confidence, then BUY, HOLD, PASS, WAIT; whole-word regex; round half up] Tie for second place is broken by dictionary order; chaos keywords match inside words ("war" in "software"); `round()` uses half-to-even at tier edges.
+- [DONE 4.4: check skipped below 2 verdicts] Variance flags committees of 0 or 1 verdicts as "converged sycophantically".
 - CIO risk cutoffs (8, 15, 25) are hardcoded; dead `StatisticsError` branch (`cio.py:88-90`).
 - Chaos regime never triggers in practice. Wire it or remove it.
 

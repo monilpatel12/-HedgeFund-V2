@@ -52,7 +52,12 @@ def is_committee_valid(verdicts: list[AgentVerdict]) -> bool:
     Returns:
         True if variance >= MINIMUM_VARIANCE_THRESHOLD, False otherwise.
         A False result indicates agents converged sycophantically.
+        With fewer than two verdicts there is no spread to judge, so the check is skipped and
+        the committee is not flagged (True).
     """
+    if len(verdicts) < 2:
+        logger.info("Inter-agent variance check skipped: %d verdict(s), need at least 2", len(verdicts))
+        return True
     variance = compute_variance_score(verdicts)
     logger.info(
         "Inter-agent variance score: %.2f (threshold: %.2f)",

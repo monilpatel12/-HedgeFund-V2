@@ -1,7 +1,9 @@
 import pytest
 
-from app.analysis.cio import make_cio_decision
-from tests.factories import OPPORTUNITY_ID, make_report, make_verdict
+from app.analysis.asymmetric import evaluate_asymmetric
+from app.analysis.cio import conviction_score, make_cio_decision
+from app.analysis.committee import aggregate_committee
+from tests.factories import OPPORTUNITY_ID, make_report, make_verdict, make_verdicts
 
 # --- Allocation tiers: >=80 -> 8, >=65 -> 5, >=50 -> 3, >=35 -> 1.5, else 0 ---
 
@@ -28,23 +30,34 @@ def test_allocation_tiers(conviction: float, allocation: float) -> None:
 
 
 @pytest.mark.parametrize(
-    ("weighted_conviction", "conviction_score", "allocation"),
+    ("weighted_conviction", "score", "allocation"),
     [
-        (79.4, 79, 5.0),
+        (79.4999, 79, 5.0),
         (79.5, 80, 8.0),
-        (64.5, 64, 3.0),
+        (64.4999, 64, 3.0),
+        (64.5, 65, 5.0),
         (65.5, 66, 5.0),
-        (34.5, 34, 0.0),
+        (49.4999, 49, 1.5),
+        (49.5, 50, 3.0),
+        (34.4999, 34, 0.0),
+        (34.5, 35, 1.5),
         (35.5, 36, 1.5),
     ],
 )
-def test_conviction_uses_bankers_rounding(weighted_conviction: float, conviction_score: int, allocation: float) -> None:
-    # NOTE: round() rounds halves to the even integer, so 64.5 lands in the 3% tier and 34.5 in
-    # the 0% tier, while 79.5 lands in the 8% tier (app/analysis/cio.py:48).
+def test_conviction_rounds_half_up_at_tier_edges(weighted_conviction: float, score: int, allocation: float) -> None:
+    # Halves always round up (no round-half-to-even), and the tiers compare the integer score.
     decision = make_cio_decision(make_report(consensus="BUY", weighted_conviction=weighted_conviction))
 
-    assert decision.conviction_score == conviction_score
+    assert decision.conviction_score == score
     assert decision.suggested_allocation_pct == allocation
+
+
+@pytest.mark.parametrize(
+    ("weighted_conviction", "score"),
+    [(0.0, 0), (0.4999, 0), (0.5, 1), (2.5, 3), (99.5, 100), (100.0, 100), (-3.0, 0), (150.0, 100)],
+)
+def test_conviction_score(weighted_conviction: float, score: int) -> None:
+    assert conviction_score(weighted_conviction) == score
 
 
 # --- Asymmetric multiplier: 1.5x, capped at 10 ---
@@ -70,13 +83,18 @@ def test_asymmetric_multiplier(conviction: float, allocation: float) -> None:
         ("WAIT", 0.0, "WAIT"),
         ("BUY", 100.0, "INVEST"),
         ("BUY", 40.0, "INVEST"),
+        ("BUY", 39.5, "INVEST"),  # rounds half up to 40
+        ("BUY", 39.4999, "MONITOR"),
         ("BUY", 39.0, "MONITOR"),
         ("BUY", 0.0, "MONITOR"),
         ("SPLIT", 40.0, "MONITOR"),
+        ("SPLIT", 39.5, "MONITOR"),
+        ("SPLIT", 39.4999, "PASS"),
         ("SPLIT", 39.0, "PASS"),
         ("HOLD", 0.0, "MONITOR"),
         ("HOLD", 100.0, "MONITOR"),
-        ("PASS", 45.0, "MONITOR"),
+        ("PASS", 100.0, "PASS"),  # a PASS consensus never becomes MONITOR
+        ("PASS", 45.0, "PASS"),
         ("PASS", 44.0, "PASS"),
         ("PASS", 0.0, "PASS"),
     ],
@@ -93,13 +111,39 @@ def test_wait_forces_zero_allocation_even_when_asymmetric() -> None:
     assert make_cio_decision(report).suggested_allocation_pct == 0.0
 
 
-def test_confident_pass_votes_become_monitor_with_top_allocation() -> None:
-    # NOTE: weighted_conviction is the mean confidence regardless of direction, so a committee that
-    # is 90% sure the answer is PASS gets MONITOR and the 8% allocation tier.
-    decision = make_cio_decision(make_report(consensus="PASS", weighted_conviction=90.0))
+@pytest.mark.parametrize("persona_count", [4, 3], ids=["full", "partial_3_of_4"])
+def test_confident_pass_committee_stays_pass_with_no_allocation(persona_count: int) -> None:
+    # End to end: a committee 90% sure of PASS has conviction 0, so PASS and the 0% tier.
+    verdicts = make_verdicts(*[("PASS", 90)] * persona_count)
+    report = aggregate_committee(OPPORTUNITY_ID, verdicts, {}, evaluate_asymmetric(verdicts, {}))
 
-    assert decision.final_verdict == "MONITOR"
-    assert decision.suggested_allocation_pct == 8.0
+    decision = make_cio_decision(report)
+
+    assert (report.consensus, report.weighted_conviction) == ("PASS", 0.0)
+    assert decision.final_verdict == "PASS"
+    assert decision.suggested_allocation_pct == 0.0
+
+
+def test_three_one_buy_committee_end_to_end() -> None:
+    # (90 + 80 + 70 - 60) / 4 = 45 -> INVEST at the 1.5% tier; 3 of 4 BUY averaging 80 is asymmetric.
+    verdicts = make_verdicts(("BUY", 90), ("BUY", 80), ("BUY", 70), ("PASS", 60))
+    report = aggregate_committee(OPPORTUNITY_ID, verdicts, {}, evaluate_asymmetric(verdicts, {}))
+
+    decision = make_cio_decision(report)
+
+    assert (report.consensus, report.weighted_conviction, report.asymmetric_flag) == ("BUY", 45.0, True)
+    assert (decision.final_verdict, decision.suggested_allocation_pct) == ("INVEST", 2.25)
+
+
+def test_two_two_committee_end_to_end() -> None:
+    verdicts = make_verdicts(("BUY", 90), ("BUY", 90), ("PASS", 60), ("PASS", 60))
+    report = aggregate_committee(OPPORTUNITY_ID, verdicts, {}, evaluate_asymmetric(verdicts, {}))
+
+    decision = make_cio_decision(report)
+
+    # (180 - 120) / 4 = 15: SPLIT below 40 is PASS.
+    assert (report.consensus, report.weighted_conviction) == ("SPLIT", 15.0)
+    assert (decision.final_verdict, decision.suggested_allocation_pct) == ("PASS", 0.0)
 
 
 def test_pass_verdict_can_carry_an_allocation() -> None:

@@ -105,6 +105,13 @@ class Settings(BaseSettings):
 
     # --- Committee analysis ---
     agent_variance_threshold: float = 8.0
+    # Asymmetric flag (app/analysis/asymmetric.py): BUY must be at least this share of the verdicts
+    # received (0.75 = 3 of 4, or 3 of 3 in a partial committee; above 0.5, so BUY is also the
+    # majority), and the BUY verdicts must average at least this confidence. At or above the
+    # payoff confidence the payoff multiple is "5x-10x", else "3x-5x".
+    asymmetric_min_buy_share: float = Field(default=0.75, gt=0.5, le=1.0)
+    asymmetric_min_avg_confidence: float = Field(default=70.0, ge=0, le=100)
+    asymmetric_high_payoff_confidence: float = Field(default=80.0, ge=0, le=100)
 
     # --- LLM provider and model ---
     agent_provider: ProviderType = "nvidia"

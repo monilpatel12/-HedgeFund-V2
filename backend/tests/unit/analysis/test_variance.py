@@ -87,7 +87,20 @@ def test_identical_confidences_are_flagged(threshold_8: float) -> None:
 
 
 @pytest.mark.parametrize("values", [(), (90,)], ids=["empty", "single"])
-def test_fewer_than_two_verdicts_are_flagged(threshold_8: float, values: tuple[int, ...]) -> None:
-    # NOTE: a committee of zero or one verdicts is reported as "converged sycophantically"
-    # because the variance falls back to 0.0. The caller only logs a warning.
-    assert variance.is_committee_valid(confidences(*values)) is False
+def test_fewer_than_two_verdicts_are_not_flagged(threshold_8: float, values: tuple[int, ...]) -> None:
+    # With 0 or 1 verdicts there is no spread to judge, so the check is skipped.
+    assert variance.is_committee_valid(confidences(*values)) is True
+
+
+def test_two_identical_verdicts_are_judged(threshold_8: float) -> None:
+    # Two verdicts are the smallest committee the check runs on.
+    assert variance.is_committee_valid(confidences(70, 70)) is False
+
+
+@pytest.mark.parametrize(
+    ("values", "valid"),
+    [((70, 70, 70, 70), False), ((50, 60, 70, 80), True), ((70, 70, 70), False), ((50, 65, 80), True)],
+    ids=["unanimous_4", "spread_4", "unanimous_partial_3", "spread_partial_3"],
+)
+def test_four_and_three_verdict_committees(threshold_8: float, values: tuple[int, ...], valid: bool) -> None:
+    assert variance.is_committee_valid(confidences(*values)) is valid

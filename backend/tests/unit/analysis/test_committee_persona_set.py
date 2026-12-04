@@ -1,5 +1,5 @@
 """Every assertion that depends on the current set of personas (Phase 4: Buffett, Cohen, Soros,
-Ackman). Committee behaviour is recorded as it is; prompt 4.4 fixes the math (see # NOTE: lines).
+Ackman), including the committee rules worked through for four named votes.
 """
 
 from pathlib import Path
@@ -106,11 +106,11 @@ def test_fundamental_regime_hand_calculation() -> None:
 
     report = aggregate_committee(OPPORTUNITY_ID, verdicts, opportunity, make_asymmetric_result())
 
-    # (90 * 1.5 + 30 * 0.7) / (1.5 + 0.7) = 156 / 2.2
-    assert report.weighted_conviction == 70.9091
+    # (90 * 1.5 - 30 * 0.7) / (1.5 + 0.7) = 114 / 2.2: the PASS vote subtracts.
+    assert report.weighted_conviction == 51.8182
 
 
-# --- Consensus with 4 personas (threshold is still a fixed 4 votes) ---
+# --- Consensus with 4 personas: a strict majority of the verdicts received ---
 
 
 @pytest.mark.parametrize("side", ["BUY", "HOLD", "PASS"])
@@ -121,30 +121,61 @@ def test_unanimous_four_is_consensus(side: str) -> None:
     assert report.dissent_agents == []
 
 
-def test_three_of_four_is_split() -> None:
-    # NOTE: the threshold is a fixed 4 votes, not a majority of the verdicts received, so with
-    # 4 personas only unanimity is consensus. Prompt 4.4 changes this.
+def test_three_of_four_is_a_majority() -> None:
     report = committee(("buffett", "BUY"), ("cohen", "BUY"), ("soros", "BUY"), ("ackman", "PASS"))
 
+    assert report.consensus == "BUY"
+    assert report.dissent_agents == ["ackman"]
+
+
+def test_two_two_is_split_with_no_dissent() -> None:
+    report = committee(("buffett", "BUY"), ("cohen", "PASS"), ("soros", "PASS"), ("ackman", "BUY"))
+
     assert report.consensus == "SPLIT"
-    # In a split, dissent is everyone outside the two largest sides.
     assert report.dissent_agents == []
+    assert report.weighted_conviction == 0.0  # equal confidence and weight: BUY and PASS cancel
 
 
-def test_split_dissent_tie_for_second_place_goes_to_dict_order() -> None:
-    # NOTE: HOLD, PASS and WAIT tie on 1 vote each; the tie for "top two" is broken by the order of
-    # the vote_counts dict (BUY, HOLD, PASS, WAIT), so PASS and WAIT voters are dissent and the HOLD
-    # voter is not.
+def test_partial_committee_of_three_uses_a_majority_of_three() -> None:
+    report = committee(("buffett", "BUY"), ("cohen", "BUY"), ("ackman", "PASS"))
+
+    assert report.consensus == "BUY"
+    assert report.dissent_agents == ["ackman"]
+
+
+def test_partial_committee_of_three_without_a_majority_is_split() -> None:
+    report = committee(("buffett", "BUY"), ("cohen", "HOLD"), ("ackman", "PASS"))
+
+    assert report.consensus == "SPLIT"
+    # All tie on 1 vote and 50 confidence: the fixed order keeps BUY and HOLD.
+    assert report.dissent_agents == ["ackman"]
+
+
+def test_split_tie_for_second_place_uses_the_fixed_order_at_equal_confidence() -> None:
+    # Four sides with 1 vote and 50 confidence each: BUY, HOLD, PASS, WAIT order keeps BUY and HOLD.
     report = committee(("buffett", "BUY"), ("cohen", "HOLD"), ("soros", "WAIT"), ("ackman", "PASS"))
 
     assert report.consensus == "SPLIT"
     assert report.dissent_agents == ["soros", "ackman"]
 
 
-def test_one_wait_is_not_a_wait_consensus() -> None:
-    # NOTE: WAIT consensus needs 2 or more WAIT votes, but only Soros's prompt offers WAIT, so with
-    # these 4 personas the WAIT rule cannot fire. Prompt 4.4 revisits it.
+def test_split_tie_for_second_place_goes_to_higher_confidence_first() -> None:
+    verdicts = [
+        make_verdict("BUY", 50, persona="buffett"),
+        make_verdict("HOLD", 50, persona="cohen"),
+        make_verdict("WAIT", 90, persona="soros"),
+        make_verdict("PASS", 60, persona="ackman"),
+    ]
+
+    report = aggregate_committee(OPPORTUNITY_ID, verdicts, {}, make_asymmetric_result())
+
+    # WAIT (90) and PASS (60) outrank BUY and HOLD (50 each).
+    assert report.dissent_agents == ["buffett", "cohen"]
+
+
+def test_one_wait_among_three_pass_is_a_pass_majority() -> None:
     report = committee(("buffett", "PASS"), ("cohen", "PASS"), ("soros", "WAIT"), ("ackman", "PASS"))
 
-    assert report.consensus == "SPLIT"
-    assert report.dissent_agents == []
+    assert report.consensus == "PASS"
+    assert report.dissent_agents == ["soros"]
+    assert report.weighted_conviction == 0.0

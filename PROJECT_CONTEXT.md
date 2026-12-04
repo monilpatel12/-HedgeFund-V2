@@ -111,7 +111,7 @@ consume_queue (long-running Celery task, BLPOP) -> fan_out
   run_persona_agent x N (parallel, partitioned data, see 5.4): verdict saved to a Redis hash, HINCRBY fan-in counter
   the last persona to finish (counter >= AGENT_COUNT) or the deadline, whichever claims first, triggers run_committee
   run_committee: fewer than PERSONA_MIN_QUORUM verdicts -> run marked failed (reason recorded); otherwise
-  -> committee (regime-weighted aggregation, variance check, dissent, WAIT rule, asymmetric flag)
+  -> committee (regime-weighted aggregation, majority consensus, dissent, variance check, asymmetric flag)
   -> CIO (deterministic rules, no LLM)
   -> persisted + events published via Redis -> SSE (/api/v1/events/stream)
         |
@@ -173,10 +173,14 @@ Personas use real investors' names as stylistic lenses. Their output is role-pla
 
 ### 5.5 Committee, CIO, and checks
 
-- **Committee** (`analysis/committee.py`): detects a regime (macro, fundamental, momentum, chaos, default) and applies regime-specific influence weights per persona (weights are hardcoded for the 4 personas). If 2 or more personas say WAIT, consensus is WAIT.
-- **Variance** (`analysis/variance.py`): rejects rounds where confidence standard deviation is below a threshold (default 8.0, `AGENT_VARIANCE_THRESHOLD`) to catch fake consensus.
-- **Asymmetric** (`analysis/asymmetric.py`): flags a "10X asymmetric" case when there are at least 3 BUY votes and average conviction at least 70 (calibrated for a larger panel).
-- **CIO** (`analysis/cio.py`): deterministic. Conviction = weighted conviction; allocation tiers (>=80 -> 8%, >=65 -> 5%, >=50 -> 3%, >=35 -> 1.5%, else 0; asymmetric multiplier 1.5x capped 10%); final verdict INVEST / MONITOR / PASS / WAIT.
+- **Committee** (`analysis/committee.py`, Phase 4.4). Every rule works on the verdicts received, so a partial committee (3 of 4) is handled like a full one.
+  - Regime: detected from signal types and headlines (macro, fundamental, momentum, chaos, default); regime-specific influence weights per persona (hardcoded for the 4 personas). Headline chaos keywords match whole words only ("war" matches "war" and "trade-war", not "software"; plurals such as "wars" do not match).
+  - Consensus: the verdict held by a strict majority (more than half) of the verdicts received: 3 of 4, or 2 of 3. Otherwise (2-2, 2-1-1, 1-1-1-1, no verdicts) consensus is `SPLIT`. WAIT is an ordinary verdict and needs a majority too.
+  - Weighted conviction (0 to 100) is direction-aware: each verdict adds confidence x weight x direction (BUY +1, PASS -1, HOLD and WAIT 0), divided by the total weight of all verdicts; a net lean to PASS is floored at 0. A unanimous BUY committee gets its weighted mean confidence; a unanimous PASS committee gets 0.
+  - Dissent: with a consensus, everyone who voted otherwise. In a SPLIT, everyone outside the two strongest sides, where sides rank by vote count, then total confidence, then the fixed order BUY, HOLD, PASS, WAIT. A 2-2 split has no dissent.
+- **Variance** (`analysis/variance.py`): flags rounds where confidence standard deviation is below a threshold (default 8.0, `AGENT_VARIANCE_THRESHOLD`) as possible fake consensus (logged only). Committees of 0 or 1 verdicts are not judged.
+- **Asymmetric** (`analysis/asymmetric.py`): flags a "10X asymmetric" case when BUY is at least `ASYMMETRIC_MIN_BUY_SHARE` (default 0.75: 3 of 4, or 3 of 3) of the verdicts received and the BUY verdicts average at least `ASYMMETRIC_MIN_AVG_CONFIDENCE` (default 70); payoff "5x-10x" at or above `ASYMMETRIC_HIGH_PAYOFF_CONFIDENCE` (default 80), else "3x-5x". All edges are inclusive and compared exactly.
+- **CIO** (`analysis/cio.py`): deterministic. Conviction score = weighted conviction rounded half up (64.5 -> 65) and clamped to 0..100; allocation tiers compare that integer (>=80 -> 8%, >=65 -> 5%, >=50 -> 3%, >=35 -> 1.5%, else 0; asymmetric multiplier 1.5x capped 10%); final verdict: WAIT consensus -> WAIT (0%), BUY with score >= 40 -> INVEST, other BUY or HOLD -> MONITOR, SPLIT with score >= 40 -> MONITOR, PASS consensus or SPLIT below 40 -> PASS.
 
 ### 5.6 Database [VERIFIED]
 
@@ -201,7 +205,7 @@ Timescale hypertables and tables: `PriceOHLCV`, `Fundamentals`, `InsiderTrade`, 
 5. **Data is stale for real-world use:** only daily price bars, news every 15 min, scans every 15 min, all on a fixed list, all hours.
 6. **News flows into persona prompts through the `{{data_context_json}}` template.** Cohen and Ackman see news (Phase 4.2 slices). No sanitization or quarantine exists. This is a prompt-injection surface.
 7. **Advice-shaped output:** CIO `suggested_allocation_pct` and `INVEST`.
-8. **Committee, variance, and asymmetric logic are calibrated for 7 personas** (docstrings were made count-neutral in Phase 1). The committee has 4 personas since Phase 4.3; the recalibration is Phase 4.4.
+8. **Committee thresholds:** consensus, conviction, dissent and the asymmetric flag were redefined for 4 votes in Phase 4.4. The variance threshold (8.0) is still the value set for 7 personas.
 9. **Demo endpoint is fake** (random verdicts), not representative for visitors.
 10. **Stale docs:** `docs/archive/.planning/` describes a different stack. Ignore it.
 11. **Fragile model routing:** one env-configured free model for all personas; free slugs get retired often.
@@ -454,9 +458,9 @@ Code touchpoints for the change (4.3 = done in Phase 4.3):
 - `agents/personas/*.md`: the three unused prompts removed; the four kept prompts bumped to version 1.1.0 (4.3)
 - `agents/graph.py`: docstring and persona list (4.3)
 - `tasks/analyse_opportunity.py`: `AGENTS` from `PERSONAS`, fan-out of 4, `PERSONA_MIN_QUORUM` default 3 (4.3)
-- `analysis/committee.py`: regime weights (removed personas dropped in 4.3; re-derive for 4), WAIT rule (2 or more WAIT), consensus logic
-- `analysis/asymmetric.py`: thresholds (at least 3 BUY and average conviction at least 70 need recalibration for 4)
-- `analysis/variance.py`: threshold (8.0 std dev was set for 7)
+- `analysis/committee.py`: regime weights (removed personas dropped in 4.3); majority consensus, direction-aware conviction, documented tie-break, whole-word chaos keywords (4.4)
+- `analysis/asymmetric.py`: BUY share and confidence thresholds from config (4.4)
+- `analysis/variance.py`: 0 or 1 verdicts not flagged (4.4); threshold (8.0 std dev was set for 7)
 - `analysis/cio.py`: check allocation and verdict rules; remove or reframe advice-shaped output
 - `agents/schemas.py`: docstrings (already count-neutral)
 - `routers/demo.py`: personas list, from `PERSONAS` (4.3)

@@ -1,14 +1,21 @@
 """Committee tests that do not depend on which personas exist.
 
-Persona names and weights are read from REGIME_WEIGHTS, and no test here relies on the
-"4 votes for consensus" threshold. Those live in test_committee_persona_set.py.
+Persona names and weights are read from REGIME_WEIGHTS; neutral names (persona_1, ...) get
+weight 1.0. Tests that name the real personas live in test_committee_persona_set.py.
 """
 
 from typing import Any
 
 import pytest
 
-from app.analysis.committee import REGIME_WEIGHTS, aggregate_committee, detect_regime
+from app.analysis.committee import (
+    REGIME_WEIGHTS,
+    aggregate_committee,
+    detect_regime,
+    majority_consensus,
+    net_bullish_conviction,
+    ranked_sides,
+)
 from app.analysis.variance import compute_variance_score
 from tests.factories import OPPORTUNITY_ID, make_asymmetric_result, make_verdict, make_verdicts
 
@@ -87,10 +94,20 @@ def test_chaos_keyword_in_headline() -> None:
     assert detect_regime(opportunity_with(headlines=("New sanctions announced",))) == "chaos"
 
 
-def test_headline_keywords_match_inside_other_words() -> None:
-    # NOTE: headline keywords are substring matches, so "war" inside "software" or "award" counts
-    # as a chaos signal (app/analysis/committee.py:156).
-    assert detect_regime(opportunity_with(headlines=("Company wins software award",))) == "chaos"
+@pytest.mark.parametrize(
+    "headline",
+    ["Company wins software award", "Analysts issue a warning", "Crashed servers restored", "Warfarin trial"],
+)
+def test_headline_keywords_do_not_match_inside_other_words(headline: str) -> None:
+    assert detect_regime(opportunity_with(headlines=(headline,))) == "default"
+
+
+@pytest.mark.parametrize(
+    "headline",
+    ["War breaks out", "Fears of war.", "New sanctions, again", "Trade war fears", "Trade-war fears", "A black swan"],
+)
+def test_headline_keywords_match_whole_words(headline: str) -> None:
+    assert detect_regime(opportunity_with(headlines=(headline,))) == "chaos"
 
 
 def test_each_chaos_keyword_counts_once_across_all_headlines() -> None:
@@ -150,7 +167,7 @@ def test_regime_weights_are_applied(regime: str, signal_type: str) -> None:
     weights = REGIME_WEIGHTS[regime]
     heaviest = max(weights, key=lambda p: weights[p])
     lightest = min(weights, key=lambda p: weights[p])
-    verdicts = [make_verdict("BUY", 90, persona=heaviest), make_verdict("PASS", 30, persona=lightest)]
+    verdicts = [make_verdict("BUY", 90, persona=heaviest), make_verdict("BUY", 30, persona=lightest)]
 
     report = aggregate(verdicts, opportunity_with(signal_type))
 
@@ -159,10 +176,109 @@ def test_regime_weights_are_applied(regime: str, signal_type: str) -> None:
     assert report.weighted_conviction > 60  # the higher-weighted persona pulls above the plain mean
 
 
-def test_default_regime_is_a_plain_mean() -> None:
+def test_default_regime_conviction_is_buy_minus_pass_over_all_verdicts() -> None:
+    # (90 - 30 + 0) / 3: PASS subtracts, HOLD adds weight but no conviction.
     report = aggregate(make_verdicts(("BUY", 90), ("PASS", 30), ("HOLD", 60)))
 
-    assert report.weighted_conviction == pytest.approx(60.0)
+    assert report.weighted_conviction == pytest.approx(20.0)
+
+
+# --- Direction-aware conviction ---
+
+
+@pytest.mark.parametrize(
+    ("votes", "conviction"),
+    [
+        ((("BUY", 80), ("BUY", 80), ("BUY", 80), ("BUY", 80)), 80.0),  # unanimous BUY: the mean
+        ((("BUY", 80), ("BUY", 60), ("BUY", 70), ("PASS", 70)), 35.0),  # 3-1: (210 - 70) / 4
+        ((("BUY", 80), ("BUY", 80), ("PASS", 80), ("PASS", 80)), 0.0),  # 2-2: cancels out
+        ((("BUY", 90), ("BUY", 60), ("HOLD", 50), ("HOLD", 50)), 37.5),  # HOLD dilutes: 150 / 4
+        ((("BUY", 90), ("BUY", 90), ("WAIT", 90)), 60.0),  # partial 3 of 4: 180 / 3
+        ((("PASS", 90), ("PASS", 90), ("PASS", 90), ("PASS", 90)), 0.0),  # unanimous PASS
+        ((("PASS", 90), ("PASS", 90), ("PASS", 90), ("BUY", 95)), 0.0),  # net PASS is floored at 0
+    ],
+    ids=["unanimous_buy", "3-1", "2-2", "hold_dilutes", "partial_3_of_4", "unanimous_pass", "pass_majority"],
+)
+def test_net_bullish_conviction(votes: tuple[tuple[str, int], ...], conviction: float) -> None:
+    assert net_bullish_conviction(make_verdicts(*votes), {}) == pytest.approx(conviction)
+
+
+def test_conviction_of_no_verdicts_is_zero() -> None:
+    assert net_bullish_conviction([], {}) == 0.0
+
+
+def test_zero_weights_give_zero_conviction() -> None:
+    assert net_bullish_conviction(make_verdicts(("BUY", 90)), {"persona_1": 0.0}) == 0.0
+
+
+# --- Consensus: a strict majority of the verdicts received ---
+
+
+@pytest.mark.parametrize(
+    ("verdicts", "consensus"),
+    [
+        (("BUY", "BUY", "BUY", "BUY"), "BUY"),  # unanimous
+        (("PASS", "PASS", "PASS", "PASS"), "PASS"),
+        (("HOLD", "HOLD", "HOLD", "BUY"), "HOLD"),  # 3-1
+        (("BUY", "BUY", "BUY", "PASS"), "BUY"),
+        (("BUY", "BUY", "PASS", "PASS"), "SPLIT"),  # 2-2: exactly half is not a majority
+        (("BUY", "BUY", "HOLD", "PASS"), "SPLIT"),  # 2-1-1
+        (("BUY", "HOLD", "PASS", "WAIT"), "SPLIT"),  # 1-1-1-1
+        (("BUY", "BUY", "PASS"), "BUY"),  # partial 3 of 4: 2 of 3 is a majority
+        (("BUY", "HOLD", "PASS"), "SPLIT"),  # partial, no majority
+        (("WAIT", "WAIT", "WAIT", "BUY"), "WAIT"),  # WAIT needs a majority like any verdict
+        (("BUY",), "BUY"),
+        ((), "SPLIT"),
+    ],
+)
+def test_majority_consensus(verdicts: tuple[str, ...], consensus: str) -> None:
+    assert majority_consensus(make_verdicts(*((v, 50) for v in verdicts))) == consensus
+
+
+def test_majority_needs_more_than_half_of_an_odd_committee() -> None:
+    votes = make_verdicts(("BUY", 50), ("BUY", 50), ("BUY", 50), ("PASS", 50), ("PASS", 50))
+
+    assert majority_consensus(votes) == "BUY"
+    assert majority_consensus(votes[1:]) == "SPLIT"  # 2 of 4
+
+
+# --- Split dissent: the documented tie-break ---
+
+
+def test_sides_rank_by_votes_then_confidence_then_fixed_order() -> None:
+    votes = make_verdicts(("PASS", 40), ("HOLD", 70), ("BUY", 70), ("WAIT", 10), ("PASS", 40))
+
+    # PASS has 2 votes; HOLD and BUY tie on 1 vote and 70 confidence, so BUY comes first by the
+    # fixed order BUY, HOLD, PASS, WAIT; WAIT has the lowest confidence.
+    assert ranked_sides(votes) == ["PASS", "BUY", "HOLD", "WAIT"]
+
+
+def test_split_tie_for_second_goes_to_the_side_with_more_confidence() -> None:
+    report = aggregate(make_verdicts(("BUY", 60), ("BUY", 60), ("HOLD", 40), ("PASS", 80)))
+
+    assert report.consensus == "SPLIT"
+    assert report.dissent_agents == ["persona_3"]  # HOLD (40) loses second place to PASS (80)
+
+
+def test_split_tie_for_second_with_equal_confidence_goes_to_the_fixed_order() -> None:
+    report = aggregate(make_verdicts(("PASS", 60), ("PASS", 60), ("WAIT", 50), ("HOLD", 50)))
+
+    assert report.dissent_agents == ["persona_3"]  # HOLD comes before WAIT
+
+
+def test_two_two_split_has_no_dissent() -> None:
+    report = aggregate(make_verdicts(("BUY", 90), ("PASS", 10), ("BUY", 20), ("PASS", 80)))
+
+    assert (report.consensus, report.dissent_agents) == ("SPLIT", [])
+
+
+def test_split_ranking_does_not_depend_on_input_order() -> None:
+    votes = [("BUY", 60), ("BUY", 60), ("HOLD", 40), ("PASS", 80)]
+
+    forward = aggregate(make_verdicts(*votes)).dissent_agents
+    backward = aggregate(make_verdicts(*reversed(votes))).dissent_agents
+
+    assert (forward, backward) == (["persona_3"], ["persona_2"])  # the HOLD voter both times
 
 
 def test_unknown_persona_gets_weight_one() -> None:
@@ -200,37 +316,34 @@ def test_weighted_conviction_is_rounded_to_four_places() -> None:
     assert report.weighted_conviction == 1.6667
 
 
-# --- WAIT rule ---
+# --- WAIT is an ordinary verdict ---
 
 
 @pytest.mark.parametrize(
-    "votes",
+    ("votes", "consensus"),
     [
-        (("WAIT", 50), ("WAIT", 50)),
-        (("WAIT", 50), ("WAIT", 50), ("BUY", 90), ("BUY", 90)),
-        (("BUY", 90), ("WAIT", 10), ("BUY", 90), ("PASS", 50), ("WAIT", 10), ("BUY", 90), ("BUY", 90)),
-        (("WAIT", 50), ("WAIT", 50), ("WAIT", 50)),
+        ((("WAIT", 50), ("WAIT", 50)), "WAIT"),
+        ((("WAIT", 50), ("WAIT", 50), ("WAIT", 50)), "WAIT"),
+        ((("WAIT", 50),), "WAIT"),
+        ((("WAIT", 50), ("WAIT", 50), ("BUY", 90), ("BUY", 90)), "SPLIT"),  # 2-2: no WAIT precedence
+        ((("WAIT", 50), ("BUY", 50)), "SPLIT"),
+        ((("WAIT", 50), ("PASS", 50), ("PASS", 50)), "PASS"),
+        ((("BUY", 90), ("WAIT", 10), ("BUY", 90), ("PASS", 50), ("WAIT", 10), ("BUY", 90), ("BUY", 90)), "BUY"),
     ],
-    ids=["two_wait_only", "tie_with_buy", "two_wait_vs_buy_majority", "all_wait"],
+    ids=["two_wait_only", "all_wait", "single_wait", "two_wait_two_buy", "one_wait_one_buy",
+         "one_wait_two_pass", "two_wait_vs_buy_majority"],
 )
-def test_two_or_more_wait_votes_give_wait(votes: tuple[tuple[str, int], ...]) -> None:
-    assert aggregate(make_verdicts(*votes)).consensus == "WAIT"
-
-
-@pytest.mark.parametrize(
-    "votes",
-    [(("WAIT", 50),), (("WAIT", 50), ("BUY", 50)), (("WAIT", 50), ("PASS", 50), ("PASS", 50))],
-)
-def test_one_wait_vote_does_not_give_wait(votes: tuple[tuple[str, int], ...]) -> None:
-    assert aggregate(make_verdicts(*votes)).consensus != "WAIT"
+def test_wait_needs_a_majority(votes: tuple[tuple[str, int], ...], consensus: str) -> None:
+    assert aggregate(make_verdicts(*votes)).consensus == consensus
 
 
 def test_wait_consensus_dissent_is_everyone_not_waiting_in_input_order() -> None:
-    verdicts = make_verdicts(("BUY", 80), ("WAIT", 40), ("PASS", 20), ("WAIT", 40), ("HOLD", 50))
+    verdicts = make_verdicts(("BUY", 80), ("WAIT", 40), ("WAIT", 40), ("PASS", 20), ("WAIT", 50))
 
     report = aggregate(verdicts)
 
-    assert report.dissent_agents == ["persona_1", "persona_3", "persona_5"]
+    assert report.consensus == "WAIT"
+    assert report.dissent_agents == ["persona_1", "persona_4"]
 
 
 def test_unanimous_wait_has_no_dissent() -> None:

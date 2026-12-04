@@ -1,11 +1,13 @@
 """Committee aggregation with context-weighted voting and regime detection.
 
-The committee aggregates all persona verdicts into a single CommitteeReport by:
+The committee aggregates the persona verdicts received into a single CommitteeReport by:
 1. Detecting the market regime (macro / fundamental / momentum / chaos / default).
-2. Applying regime-specific influence weights to each persona's conviction.
-3. Computing a weighted conviction score.
-4. Determining consensus and dissent.
-5. Handling WAIT verdicts: if 2+ agents say WAIT, consensus = WAIT.
+2. Applying regime-specific influence weights to each persona's vote.
+3. Computing a direction-aware weighted conviction (see net_bullish_conviction).
+4. Determining consensus and dissent (see majority_consensus and dissenters).
+
+Every rule works on the verdicts received, so a partial committee (for example 3 of 4) is
+handled the same way as a full one.
 
 Regime weights implement the following principles:
 - Macro regime (e.g. crisis, rate shocks): Soros (1.4) > Cohen (1.0) > Ackman (0.9) > Buffett (0.7)
@@ -18,6 +20,8 @@ Regime weights implement the following principles:
 from __future__ import annotations
 
 import logging
+import re
+from collections import Counter
 from typing import TYPE_CHECKING
 
 from app.agents.schemas import AgentVerdict, CommitteeReport
@@ -71,6 +75,21 @@ REGIME_WEIGHTS: dict[str, dict[str, float]] = {
 # Regime detection
 # ---------------------------------------------------------------------------
 
+CHAOS_KEYWORDS: frozenset[str] = frozenset({
+    "geopolitical", "crisis", "war", "sanctions", "contagion",
+    "black_swan", "panic", "crash", "collapse", "tariff", "trade_war",
+})
+
+
+def _whole_word_pattern(keyword: str) -> re.Pattern[str]:
+    """A whole-word pattern; an underscore in the keyword matches a space, underscore or hyphen,
+    so "trade_war" matches "trade war" and "trade-war". "war" does not match "software"."""
+    words = (re.escape(word) for word in keyword.split("_"))
+    return re.compile(r"\b" + r"[\s_-]".join(words) + r"\b")
+
+
+_CHAOS_HEADLINE_PATTERNS: dict[str, re.Pattern[str]] = {kw: _whole_word_pattern(kw) for kw in CHAOS_KEYWORDS}
+
 
 def detect_regime(opportunity: dict) -> str:
     """Infer the dominant market regime from the opportunity's signal composition.
@@ -115,10 +134,6 @@ def detect_regime(opportunity: dict) -> str:
             if isinstance(n, dict):
                 news_headlines += " " + n.get("headline", "").lower()
 
-    chaos_keywords = {
-        "geopolitical", "crisis", "war", "sanctions", "contagion",
-        "black_swan", "panic", "crash", "collapse", "tariff", "trade_war",
-    }
     macro_keywords = {
         "yield_curve", "credit_spread", "macro_divergence",
         "liquidity_trap", "sector_rotation", "sector_momentum", "macro",
@@ -133,9 +148,10 @@ def detect_regime(opportunity: dict) -> str:
         "relative_strength", "price_breakout", "momentum", "breakout",
     }
 
-    # Check for chaos in both signals and news
-    chaos_count = sum(1 for s in signal_types if s in chaos_keywords)
-    chaos_count += sum(1 for kw in chaos_keywords if kw in news_headlines)
+    # Check for chaos in both signals and news. Headline keywords match whole words only, and
+    # each keyword counts once across all headlines.
+    chaos_count = sum(1 for s in signal_types if s in CHAOS_KEYWORDS)
+    chaos_count += sum(1 for pattern in _CHAOS_HEADLINE_PATTERNS.values() if pattern.search(news_headlines))
     
     macro_count = sum(1 for s in signal_types if s in macro_keywords)
     fundamental_count = sum(1 for s in signal_types if s in fundamental_keywords)
@@ -170,6 +186,72 @@ def detect_regime(opportunity: dict) -> str:
 # Committee aggregation
 # ---------------------------------------------------------------------------
 
+# Fixed order of the verdicts, used only as the last tie-break.
+VERDICT_ORDER: tuple[str, ...] = ("BUY", "HOLD", "PASS", "WAIT")
+# How each verdict moves conviction: BUY towards investing, PASS away from it; HOLD and WAIT are
+# neutral (they add weight but no conviction).
+_DIRECTION: dict[str, int] = {"BUY": 1, "HOLD": 0, "PASS": -1, "WAIT": 0}
+
+
+def net_bullish_conviction(verdicts: list[AgentVerdict], weights: dict[str, float]) -> float:
+    """Direction-aware conviction, 0 to 100: how strongly the committee, weighted, leans to BUY.
+
+    Each verdict contributes confidence x weight x direction (BUY +1, PASS -1, HOLD and WAIT 0),
+    divided by the total weight of all verdicts received. A net lean towards PASS is floored at 0,
+    so a committee that agrees on PASS has conviction 0. A unanimous BUY committee keeps the plain
+    weighted mean of its confidences.
+    """
+    total_weight = 0.0
+    signed_sum = 0.0
+    for v in verdicts:
+        w = weights.get(v.persona.lower(), 1.0)
+        signed_sum += v.confidence * w * _DIRECTION.get(v.verdict, 0)
+        total_weight += w
+    if total_weight <= 0:
+        return 0.0
+    return max(0.0, signed_sum / total_weight)
+
+
+def majority_consensus(verdicts: list[AgentVerdict]) -> str:
+    """The verdict held by a strict majority (more than half) of the verdicts received, else SPLIT.
+
+    With 4 verdicts a majority is 3; with 3 (a partial committee) it is 2. A 2-2 tie, a 2-1-1
+    spread, or any committee where no verdict has more than half is SPLIT. WAIT is treated like
+    any other verdict: it needs a majority too. No verdicts at all is SPLIT.
+    """
+    counts = Counter(v.verdict for v in verdicts)
+    for verdict in VERDICT_ORDER:
+        if counts[verdict] * 2 > len(verdicts):
+            return verdict
+    return "SPLIT"
+
+
+def ranked_sides(verdicts: list[AgentVerdict]) -> list[str]:
+    """The verdicts that were cast, strongest side first.
+
+    Sides are ordered by number of votes, then by the sum of their confidences, then by the fixed
+    order BUY, HOLD, PASS, WAIT. This is the documented tie-break for "largest" and "second largest".
+    """
+    counts: Counter[str] = Counter()
+    confidence: Counter[str] = Counter()
+    for v in verdicts:
+        counts[v.verdict] += 1
+        confidence[v.verdict] += v.confidence
+    return sorted(counts, key=lambda side: (-counts[side], -confidence[side], VERDICT_ORDER.index(side)))
+
+
+def dissenters(verdicts: list[AgentVerdict], consensus: str) -> list[str]:
+    """Personas that dissent, in input order.
+
+    With a consensus: everyone whose verdict differs from it. In a SPLIT: everyone outside the two
+    strongest sides (ranked_sides), so a 2-2 split has no dissent and in a 2-1-1 split the single
+    vote with the lower confidence is the dissent.
+    """
+    if consensus != "SPLIT":
+        return [v.persona for v in verdicts if v.verdict != consensus]
+    top_two = set(ranked_sides(verdicts)[:2])
+    return [v.persona for v in verdicts if v.verdict not in top_two]
+
 
 def aggregate_committee(
     opportunity_id: str,
@@ -182,21 +264,11 @@ def aggregate_committee(
     Steps:
     1. Detect regime from opportunity signals.
     2. Map each verdict to its regime-adjusted weight.
-    3. Compute weighted conviction: sum(confidence * weight) / sum(weights).
-    4. Tally BUY/HOLD/PASS/WAIT votes to determine consensus.
-    5. WAIT handling: if 2+ agents vote WAIT, consensus = WAIT.
-    6. Identify dissenting agents (those not on the plurality side).
-    7. Compute variance score.
-    8. Attach asymmetric scoring result.
-
-    Conviction is normalised to 0–100 float.
-
-    Consensus rules:
-    - WAIT: >= 2 WAIT votes (macro uncertainty takes precedence)
-    - BUY: >= 4 BUY votes (majority of 7)
-    - PASS: >= 4 PASS votes
-    - HOLD: >= 4 HOLD votes
-    - SPLIT: no single verdict has >= 4 votes (and < 2 WAIT votes)
+    3. Weighted conviction: net_bullish_conviction (direction-aware, 0 to 100).
+    4. Consensus: majority_consensus (a strict majority of the verdicts received, else SPLIT).
+    5. Dissent: dissenters (documented tie-break in ranked_sides).
+    6. Compute variance score.
+    7. Attach asymmetric scoring result.
 
     Args:
         opportunity_id: Compound key ``ticker:detected_at``.
@@ -210,44 +282,10 @@ def aggregate_committee(
     regime = detect_regime(opportunity)
     weights_map = REGIME_WEIGHTS.get(regime, REGIME_WEIGHTS["default"])
 
-    # Weighted conviction
-    total_weight = 0.0
-    weighted_sum = 0.0
-    for v in verdicts:
-        w = weights_map.get(v.persona.lower(), 1.0)
-        weighted_sum += v.confidence * w
-        total_weight += w
-
-    weighted_conviction = weighted_sum / total_weight if total_weight > 0 else 0.0
-
-    # Vote tallies
-    vote_counts: dict[str, int] = {"BUY": 0, "HOLD": 0, "PASS": 0, "WAIT": 0}
-    for v in verdicts:
-        vote_counts[v.verdict] = vote_counts.get(v.verdict, 0) + 1
-
-    # WAIT takes precedence: if 2+ agents say WAIT, consensus is WAIT
-    # This implements the "macro uncertainty" rule (only Soros's prompt offers WAIT)
-    if vote_counts.get("WAIT", 0) >= 2:
-        consensus = "WAIT"
-        plurality = "WAIT"
-    else:
-        # Standard plurality voting (4 of 7 needed for clear consensus)
-        plurality = max(vote_counts, key=lambda k: vote_counts[k])
-        plurality_count = vote_counts[plurality]
-
-        if plurality_count >= 4:
-            consensus = plurality  # type: ignore[assignment]
-        else:
-            consensus = "SPLIT"
-
-    # Dissent: agents whose verdict differs from the plurality/consensus
-    if consensus != "SPLIT":
-        dissent_agents = [v.persona for v in verdicts if v.verdict != consensus]
-    else:
-        # In a split, dissent is agents not on the top-two sides
-        sorted_sides = sorted(vote_counts, key=lambda k: vote_counts[k], reverse=True)
-        top_two = set(sorted_sides[:2])
-        dissent_agents = [v.persona for v in verdicts if v.verdict not in top_two]
+    weighted_conviction = net_bullish_conviction(verdicts, weights_map)
+    consensus = majority_consensus(verdicts)
+    dissent_agents = dissenters(verdicts, consensus)
+    wait_votes = sum(1 for v in verdicts if v.verdict == "WAIT")
 
     variance_score = compute_variance_score(verdicts)
 
@@ -272,6 +310,6 @@ def aggregate_committee(
         report.asymmetric_flag,
         dissent_agents,
         regime,
-        vote_counts.get("WAIT", 0),
+        wait_votes,
     )
     return report

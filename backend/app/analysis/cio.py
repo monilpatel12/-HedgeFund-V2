@@ -4,8 +4,10 @@ Translates a CommitteeReport into a CIODecision using pure deterministic rules �
 no LLM call, no randomness. The output drives the Phase 4 portfolio manager.
 
 Decision rules:
-- conviction_score = round(weighted_conviction)
-- allocation tiers: >=80 → 8%, >=65 → 5%, >=50 → 3%, >=35 → 1.5%, else 0%
+- conviction_score = weighted_conviction rounded half up (79.5 → 80, 64.5 → 65), clamped to
+  0..100. weighted_conviction is direction-aware (committee.net_bullish_conviction).
+- allocation tiers, compared on the integer conviction_score:
+  >=80 → 8%, >=65 → 5%, >=50 → 3%, >=35 → 1.5%, else 0%
   (asymmetric_flag applies a 1.5x multiplier, capped at 10%)
 - risk_rating derived from variance_score
 - time_horizon = statistical mode of individual agent time_horizon values
@@ -17,14 +19,15 @@ Decision rules:
     BUY (any conviction) → MONITOR
     SPLIT + conviction >= 40 → MONITOR
     HOLD → MONITOR
-    conviction >= 45 → MONITOR
-    anything else → PASS
+    PASS → PASS (a committee that agrees on PASS never gives MONITOR)
+    anything else (SPLIT below 40) → PASS
 """
 
 from __future__ import annotations
 
 import logging
 import statistics
+from decimal import ROUND_HALF_UP, Decimal
 from typing import TYPE_CHECKING
 
 from app.agents.schemas import CIODecision, CommitteeReport
@@ -33,6 +36,16 @@ if TYPE_CHECKING:
     pass
 
 logger = logging.getLogger(__name__)
+
+
+def conviction_score(weighted_conviction: float) -> int:
+    """weighted_conviction rounded half up to an integer and clamped to 0..100.
+
+    Rounds the decimal value as written (Decimal of the float's repr), so 64.5 is 65 and 34.5 is
+    35, unlike round(), which rounds halves to the even integer.
+    """
+    rounded = int(Decimal(repr(weighted_conviction)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+    return min(100, max(0, rounded))
 
 
 def make_cio_decision(report: CommitteeReport) -> CIODecision:
@@ -44,7 +57,7 @@ def make_cio_decision(report: CommitteeReport) -> CIODecision:
     Returns:
         CIODecision with all fields populated.
     """
-    conviction = round(report.weighted_conviction)
+    conviction = conviction_score(report.weighted_conviction)
 
     # -----------------------------------------------------------------
     # Allocation tier
@@ -125,9 +138,8 @@ def make_cio_decision(report: CommitteeReport) -> CIODecision:
     # Final verdict
     # -----------------------------------------------------------------
     consensus = report.consensus
-    
-    # WAIT takes precedence: if committee consensus is WAIT, CIO verdict is WAIT
-    # This happens when 2+ agents say timing is unclear (only Soros's prompt offers WAIT)
+
+    # WAIT consensus (a majority of the verdicts say timing is unclear) gives WAIT.
     if consensus == "WAIT":
         final_verdict = "WAIT"
         # Override allocation to 0 for WAIT — no position until timing clarifies
@@ -140,9 +152,8 @@ def make_cio_decision(report: CommitteeReport) -> CIODecision:
         final_verdict = "MONITOR"
     elif consensus == "HOLD":
         final_verdict = "MONITOR"
-    elif conviction >= 45:
-        final_verdict = "MONITOR"
     else:
+        # PASS consensus, or SPLIT below 40.
         final_verdict = "PASS"
 
     decision = CIODecision(
