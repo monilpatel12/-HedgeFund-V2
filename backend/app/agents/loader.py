@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
+
+from app.agents.data_slices import persona_input
 
 PERSONAS_DIR = Path(__file__).parent / "personas"
 
@@ -54,17 +56,21 @@ class PersonaLoader:
             raise FileNotFoundError(f"Persona file not found: {path}")
         return path.read_text(encoding="utf-8")
 
-    def render_persona(self, name: str, data_context: dict) -> str:
+    def render_persona(self, name: str, data_context: dict[str, Any]) -> str:
         """Return the persona template with ``{{data_context_json}}`` replaced.
+
+        The full data context goes in; only the persona's slice (app/agents/data_slices.py) is
+        rendered. This is the only way a persona prompt is built, so no prompt can carry a key
+        outside the persona's slice.
 
         Args:
             name: Persona identifier (e.g. ``"buffett"``).
-            data_context: Dict of data partitioned for this persona. Will be
-                serialised to indented JSON and injected into the template.
+            data_context: The full persona data context for the opportunity.
 
         Returns:
             Rendered Markdown string suitable for use as an LLM system prompt.
         """
+        name = name.lower().strip()
         template = self.load_persona(name)
-        context_json = json.dumps(data_context, indent=2, default=str)
+        context_json = json.dumps(persona_input(name, data_context), indent=2, default=str)
         return template.replace("{{data_context_json}}", context_json)

@@ -25,7 +25,7 @@ class AgentState(TypedDict):
     """State passed through the persona graph.
 
     persona_name: One of {"buffett", "munger", "ackman", "cohen", "dalio", "soros", "druckenmiller"}.
-    data_context: Full financial data dict — partitioner will filter per-persona.
+    data_context: Full financial data dict; render_persona keeps only the persona's data slice.
     provider: LLM provider - "deepseek" or "openrouter".
     model: Model string to use for the LLM call.
     verdict: Populated by run_persona_node; None on entry.

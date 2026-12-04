@@ -158,17 +158,19 @@ Prices now live in the model catalog, `MODEL_CATALOG` in `app/core/llm_config.py
 
 ### 5.4 Personas and information asymmetry
 
-Seven personas, each a Markdown prompt in `backend/app/agents/personas/`: buffett, munger, ackman, cohen, dalio, soros, druckenmiller. The `DataPartitioner` enforces what each can see, to prevent sycophantic consensus:
+Seven personas, each a Markdown prompt in `backend/app/agents/personas/`: buffett, munger, ackman, cohen, dalio, soros, druckenmiller (Phase 4 keeps buffett, cohen, soros, ackman). Each persona sees only its data slice, an allowlist of top-level keys of the persona data context defined in one place, `backend/app/agents/data_slices.py` (`PERSONA_SLICES`), to prevent sycophantic consensus. `PersonaLoader.render_persona` applies the slice, so no persona prompt can be built from unfiltered data. Every slice includes the identity keys `ticker` and `detected_at`; any other key, including `composite_score` (computed from every signal) and any key added later, reaches no persona.
 
-| Persona | Data allowed |
+| Persona | Data keys allowed (besides `ticker`, `detected_at`) |
 |---|---|
 | buffett | fundamentals |
-| munger | fundamentals, news |
-| ackman | fundamentals, insider trades |
-| cohen | price action |
-| dalio | price action, news |
-| soros | news, price action, macro indicators |
-| druckenmiller | news, price action, macro indicators, insider trades |
+| cohen | price action, news, insider trades |
+| soros | macro indicators, price action |
+| ackman | fundamentals, news, insider trades |
+| munger (removed in 4.3) | fundamentals, news |
+| dalio (removed in 4.3) | price action, news |
+| druckenmiller (removed in 4.3) | news, price action, macro indicators, insider trades |
+
+No data exists yet for two parts of the intended slices: long-term price history for Buffett (`price_action` holds at most 30 days) and market-level news for Soros (`news` is company news only).
 
 Personas use real investors' names as stylistic lenses. Their output is role-play, not their actual views. Keep an on-screen disclaimer.
 
@@ -285,7 +287,7 @@ The current layout is sound and stays. The backend is small (about 5,300 lines) 
 backend/
   app/
     core/          settings, logging, shared constants                      (Phase 1)
-    agents/        personas, loader, partitioner, schemas, graphs
+    agents/        personas, loader, data_slices, schemas, graphs
     analysis/      committee, cio, variance, asymmetric
     services/      context building, brief assembly                         (Phases 3, 12)
     providers/     data provider interfaces and adapters; replaces connectors/  (Phase 6)
@@ -450,7 +452,7 @@ The owner confirmed this set directly, so no redundancy study is required before
 
 Code touchpoints for the change:
 - `agents/loader.py`: `VALID_PERSONAS`
-- `agents/partitioner.py`: `PERSONA_DATA_ACCESS`
+- `agents/data_slices.py`: `PERSONA_SLICES` (allowlist, Phase 4.2)
 - `agents/personas/*.md`: remove or archive unused prompts
 - `agents/graph.py`: docstring and persona list
 - `tasks/analyse_opportunity.py`: `PERSONA_MODEL_MAP` and fan-out
@@ -483,7 +485,7 @@ Tests, evals, and security are built alongside each phase, not saved for the end
 
 The items below are the target test suite; the ones not covered above are added by the phases that build them.
 
-- **Unit (deterministic):** detectors, scorer, quality gate, partitioner, committee math, variance, asymmetric logic, CIO rules, ticker validation, attribution math (market/sector/idiosyncratic), cadence and market-hours logic.
+- **Unit (deterministic):** detectors, scorer, quality gate, persona data slices, committee math, variance, asymmetric logic, CIO rules, ticker validation, attribution math (market/sector/idiosyncratic), cadence and market-hours logic.
 - **Connector contract tests:** recorded provider fixtures (for example VCR-style); no live network in CI.
 - **LLM-boundary tests:** mocked LLM; verify schema validation, retries, budget errors, provider fallback.
 - **Integration:** docker compose (or testcontainers) with TimescaleDB and Redis, end-to-end brief with fake providers and a fake LLM.

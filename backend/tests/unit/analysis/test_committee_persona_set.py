@@ -6,19 +6,21 @@ and only this file, to need rewriting then.
 
 import pytest
 
-from app.agents.partitioner import PERSONA_DATA_ACCESS
+from app.agents.data_slices import IDENTITY_KEYS, PERSONA_SLICES
 from app.analysis.committee import REGIME_WEIGHTS, aggregate_committee
 from tests.factories import OPPORTUNITY_ID, make_asymmetric_result, make_verdict
 
 PERSONAS = {"buffett", "munger", "ackman", "cohen", "dalio", "soros", "druckenmiller"}
 
+# Data keys in each persona's slice, besides ticker and detected_at (app/agents/data_slices.py).
 EXPECTED_DATA_ACCESS = {
     "buffett": {"fundamentals"},
+    "cohen": {"price_action", "news", "insider_trades"},
+    "soros": {"macro_indicators", "price_action"},
+    "ackman": {"fundamentals", "news", "insider_trades"},
+    # TODO 4.3: removed with the persona.
     "munger": {"fundamentals", "news"},
-    "ackman": {"fundamentals", "insider_trades"},
-    "cohen": {"price_action"},
     "dalio": {"price_action", "news"},
-    "soros": {"news", "price_action", "macro_indicators"},
     "druckenmiller": {"news", "price_action", "macro_indicators", "insider_trades"},
 }
 
@@ -51,8 +53,8 @@ def committee(*votes: tuple[str, str], opportunity: dict | None = None):
 # --- The persona set ---
 
 
-def test_partitioner_knows_exactly_the_seven_personas() -> None:
-    assert set(PERSONA_DATA_ACCESS) == PERSONAS
+def test_data_slices_know_exactly_the_seven_personas() -> None:
+    assert set(PERSONA_SLICES) == PERSONAS
 
 
 @pytest.mark.parametrize("regime", sorted(REGIME_WEIGHTS))
@@ -64,11 +66,11 @@ def test_regimes() -> None:
     assert set(REGIME_WEIGHTS) == {"macro", "fundamental", "momentum", "chaos", "default"}
 
 
-# --- Partitioner access matrix ---
+# --- Data slices ---
 
 
-def test_persona_data_access_matrix() -> None:
-    assert PERSONA_DATA_ACCESS == EXPECTED_DATA_ACCESS
+def test_persona_data_slices() -> None:
+    assert {persona: set(keys - IDENTITY_KEYS) for persona, keys in PERSONA_SLICES.items()} == EXPECTED_DATA_ACCESS
 
 
 # --- Regime weight table ---

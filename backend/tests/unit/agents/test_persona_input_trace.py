@@ -1,7 +1,7 @@
-"""Phase 4.1 diagnostic: the exact input each persona's LLM call receives today.
+"""The exact input each persona's LLM call receives (Phase 4.1 diagnostic, flipped in 4.2).
 
-These tests record current behaviour, not the target. Lines marked ``# NOTE:`` are behaviour that
-is wrong and is expected to change in Phase 4; when it changes, update the assertion with it.
+Since 4.2 each persona sees only its data slice (app/agents/data_slices.py). Lines marked
+``# NOTE:`` are behaviour that is still wrong; when it changes, update the assertion with it.
 
 Production path exercised here (no network, no database, no LLM):
     fan_out (tasks/analyse_opportunity.py)
@@ -9,8 +9,9 @@ Production path exercised here (no network, no database, no LLM):
       -> run_persona_agent.delay(..., data_context)   Celery task, JSON-serialised arguments
       -> _run_graph_sync -> PERSONA_GRAPH -> run_persona_node (agents/graph.py)
       -> llm_call_with_persona_parsed (llm/wrapper.py)
-           -> DataPartitioner.partition_raw(persona, data_context)
-           -> PersonaLoader.render_persona(persona, partitioned)   JSON into the SYSTEM prompt
+           -> PersonaLoader.render_persona(persona, data_context)
+                -> data_slices.persona_input(persona, data_context)   allowlist
+                -> JSON of the slice into the SYSTEM prompt
            -> gateway.complete(system=..., messages=[fixed instruction])   faked here
 """
 
@@ -24,7 +25,8 @@ from typing import Any, Self
 import fakeredis
 import pytest
 
-from app.agents.partitioner import PERSONA_DATA_ACCESS, DataPartitioner
+from app.agents import loader
+from app.agents.data_slices import PERSONA_SLICES
 from app.core import redis_client
 from app.db import engine
 from app.db.models import Fundamentals, InsiderTrade, NewsItem, PriceOHLCV
@@ -54,19 +56,21 @@ MACRO = {
 # Keys every data_context has besides the five data types.
 EXTRA_KEYS = {"ticker", "composite_score", "detected_at"}
 DATA_TYPES = {"fundamentals", "price_action", "news", "insider_trades", "macro_indicators"}
+IDENTITY = {"ticker", "detected_at"}
 
-# Which top-level data_context keys reach each persona's prompt today.
-REACH_TODAY: dict[str, set[str]] = {
-    "buffett": {"fundamentals"} | EXTRA_KEYS,
-    "munger": {"fundamentals", "news"} | EXTRA_KEYS,
-    "ackman": {"fundamentals", "insider_trades"} | EXTRA_KEYS,
-    "cohen": {"price_action"} | EXTRA_KEYS,
-    "dalio": {"price_action", "news"} | EXTRA_KEYS,
-    "soros": {"news", "price_action", "macro_indicators"} | EXTRA_KEYS,
-    "druckenmiller": {"news", "price_action", "macro_indicators", "insider_trades"} | EXTRA_KEYS,
+# Which top-level data_context keys reach each persona's prompt.
+REACH: dict[str, set[str]] = {
+    "buffett": {"fundamentals"} | IDENTITY,
+    "cohen": {"price_action", "news", "insider_trades"} | IDENTITY,
+    "soros": {"macro_indicators", "price_action"} | IDENTITY,
+    "ackman": {"fundamentals", "news", "insider_trades"} | IDENTITY,
+    # TODO 4.3: removed with the persona.
+    "munger": {"fundamentals", "news"} | IDENTITY,
+    "dalio": {"price_action", "news"} | IDENTITY,
+    "druckenmiller": {"news", "price_action", "macro_indicators", "insider_trades"} | IDENTITY,
 }
-NEWS_PERSONAS = sorted(p for p, keys in REACH_TODAY.items() if "news" in keys)
-NO_NEWS_PERSONAS = sorted(p for p, keys in REACH_TODAY.items() if "news" not in keys)
+NEWS_PERSONAS = sorted(p for p, keys in REACH.items() if "news" in keys)
+NO_NEWS_PERSONAS = sorted(p for p, keys in REACH.items() if "news" not in keys)
 
 
 def _opportunity() -> dict[str, Any]:
@@ -189,7 +193,7 @@ def prompts(captured: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 
 
 def test_the_persona_lists_agree() -> None:
-    assert set(REACH_TODAY) == set(ao.AGENTS) == set(PERSONA_DATA_ACCESS)
+    assert set(REACH) == set(ao.AGENTS) == set(PERSONA_SLICES)
 
 
 def test_data_context_has_five_data_types_plus_three_extra_keys(captured) -> None:
@@ -220,30 +224,58 @@ def test_sector_momentum_signal_is_copied_into_macro_indicators(captured) -> Non
 # --- What each persona's prompt contains ---
 
 
-@pytest.mark.parametrize("persona", sorted(REACH_TODAY))
+@pytest.mark.parametrize("persona", sorted(REACH))
 def test_top_level_keys_that_reach_each_persona(prompts, persona: str) -> None:
     context = _context_in(prompts[persona]["system"])
 
-    assert set(context) == REACH_TODAY[persona]
-    # The partitioner removes exactly the data types outside the persona's access set.
-    assert set(context) & DATA_TYPES == PERSONA_DATA_ACCESS[persona]
+    assert set(context) == REACH[persona] == PERSONA_SLICES[persona]
 
 
-@pytest.mark.parametrize("persona", sorted(REACH_TODAY))
-def test_every_persona_gets_ticker_composite_score_and_detected_at(prompts, persona: str) -> None:
+@pytest.mark.parametrize("persona", sorted(REACH))
+def test_every_persona_gets_ticker_and_detected_at_but_not_composite_score(prompts, persona: str) -> None:
     context = _context_in(prompts[persona]["system"])
 
-    # NOTE: composite_score is computed from every signal, including insider and news signals,
-    # so it leaks a summary of restricted data to personas that may not see those data types.
-    assert (context["ticker"], context["composite_score"]) == (TICKER, 0.72)
-    assert context["detected_at"] == NOW.isoformat()
+    assert (context["ticker"], context["detected_at"]) == (TICKER, NOW.isoformat())
+    assert "composite_score" not in context
+    assert '"composite_score"' not in prompts[persona]["system"]
 
 
 def test_buffett_prompt_has_fundamentals_and_no_news_insider_price_or_macro(prompts) -> None:
     system = prompts["buffett"]["system"]
 
     assert _context_in(system)["fundamentals"][0]["pe_ratio"] == 24.5
-    for absent in (NEWS_HEADLINE, INJECTION, INSIDER_NAME, '"close"', '"vix"', "volume_spike"):
+    for absent in (NEWS_HEADLINE, INJECTION, INSIDER_NAME, '"close"', '"vix"', "volume_spike", "composite_score"):
+        assert absent not in system
+
+
+def test_cohen_prompt_has_no_balance_sheet_or_other_fundamentals(prompts) -> None:
+    system = prompts["cohen"]["system"]
+    context = _context_in(system)
+
+    assert "fundamentals" not in context
+    for absent in ('"debt_to_equity"', '"pe_ratio"', '"free_cash_flow"', '"market_cap"', '"revenue"'):
+        assert absent not in system
+    assert NEWS_HEADLINE in system
+    assert INSIDER_NAME in system
+    assert any("close" in row for row in context["price_action"])
+
+
+def test_soros_prompt_has_macro_and_price_but_no_fundamentals_or_company_news(prompts) -> None:
+    system = prompts["soros"]["system"]
+    context = _context_in(system)
+
+    assert context["macro_indicators"][0]["vix"] == MACRO["vix"]
+    assert any("close" in row for row in context["price_action"])
+    for absent in ('"debt_to_equity"', '"pe_ratio"', NEWS_HEADLINE, INSIDER_NAME):
+        assert absent not in system
+
+
+def test_ackman_prompt_has_fundamentals_news_and_insider_but_no_price_or_macro(prompts) -> None:
+    system = prompts["ackman"]["system"]
+    context = _context_in(system)
+
+    assert set(context) - IDENTITY == {"fundamentals", "news", "insider_trades"}
+    for absent in ('"close"', '"vix"', "volume_spike"):
         assert absent not in system
 
 
@@ -269,10 +301,10 @@ def test_no_news_reaches_personas_without_news_access(prompts, persona: str) -> 
 def test_insider_names_reach_only_insider_personas(prompts) -> None:
     reached = sorted(p for p, call in prompts.items() if INSIDER_NAME in call["system"])
 
-    assert reached == ["ackman", "druckenmiller"]
+    assert reached == ["ackman", "cohen", "druckenmiller"]
 
 
-@pytest.mark.parametrize("persona", sorted(REACH_TODAY))
+@pytest.mark.parametrize("persona", sorted(REACH))
 def test_user_message_is_a_fixed_instruction(prompts, persona: str) -> None:
     messages = prompts[persona]["messages"]
 
@@ -285,36 +317,31 @@ def test_user_message_is_a_fixed_instruction(prompts, persona: str) -> None:
 # --- How the filter works ---
 
 
-def test_production_path_uses_partition_raw_not_partition_for_persona(
+def test_production_path_applies_the_slice_when_rendering_each_prompt(
     captured, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    used: list[str] = []
-    original = DataPartitioner.partition_raw
+    sliced: list[tuple[str, set[str]]] = []
+    original = loader.persona_input
 
-    def spy(self: DataPartitioner, persona: str, data: dict[str, Any]) -> dict[str, Any]:
-        used.append(persona)
-        return original(self, persona, data)
+    def spy(persona: str, data: dict[str, Any]) -> dict[str, Any]:
+        sliced.append((persona, set(data)))
+        return original(persona, data)
 
-    def never(*_args: Any, **_kwargs: Any) -> None:
-        raise AssertionError("partition_for_persona is not expected on the production path")
-
-    monkeypatch.setattr(DataPartitioner, "partition_raw", spy)
-    monkeypatch.setattr(DataPartitioner, "partition_for_persona", never)
+    monkeypatch.setattr(loader, "persona_input", spy)
     data_context = _data_context()
 
     for persona in ao.AGENTS:
         _prompt_for(persona, data_context, captured)
 
-    assert used == list(ao.AGENTS)
+    # The full data context goes in; render_persona is the only place the slice is taken.
+    assert sliced == [(persona, DATA_TYPES | EXTRA_KEYS) for persona in ao.AGENTS]
 
 
-def test_a_new_top_level_key_reaches_every_persona(captured) -> None:
+def test_an_unknown_top_level_key_reaches_no_persona(captured) -> None:
     data_context = {**_data_context(), "analyst_notes": "added by a future change"}
 
     reached = sorted(
-        p for p in ao.AGENTS if "analyst_notes" in _context_in(_prompt_for(p, data_context, captured)["system"])
+        p for p in ao.AGENTS if "analyst_notes" in _prompt_for(p, data_context, captured)["system"]
     )
 
-    # NOTE: partition_raw is a denylist (it removes the known data types a persona may not see),
-    # so any key outside the five-type taxonomy reaches every persona, Buffett included.
-    assert reached == sorted(ao.AGENTS)
+    assert reached == []

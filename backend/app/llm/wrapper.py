@@ -22,7 +22,6 @@ from typing import Any, Literal
 from openai import AsyncOpenAI
 
 from app.agents.loader import PersonaLoader
-from app.agents.partitioner import DataPartitioner
 from app.agents.schemas import AgentVerdict
 from app.core.config import get_settings
 from app.core.llm_config import MODEL_CATALOG
@@ -260,11 +259,8 @@ async def llm_call_with_persona_parsed(
 
     logger.info("[AGENT ROUTING] persona=%s role=persona", persona_name)
 
-    # Partition data and render persona prompt
-    partitioner = DataPartitioner()
-    loader = PersonaLoader()
-    partitioned = partitioner.partition_raw(persona_name, data_context)
-    system_prompt = loader.render_persona(persona_name, partitioned)
+    # render_persona keeps only the persona's data slice (app/agents/data_slices.py).
+    system_prompt = PersonaLoader().render_persona(persona_name, data_context)
 
     # Not all providers support structured output / json_schema mode, so JSON is requested in the
     # prompt and parsed here.

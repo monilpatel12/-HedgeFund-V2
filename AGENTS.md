@@ -58,7 +58,7 @@ HedgeFund-V2/
     app/
       main.py                   FastAPI app, startup checks, historical backfill
       core/                     config (settings, the only env reader), llm_config (model catalog)
-      agents/                   personas/*.md prompts, loader, partitioner, schemas, graph (LangGraph)
+      agents/                   personas/*.md prompts, loader, data_slices (per-persona allowlist), schemas, graph (LangGraph)
       analysis/                 committee, cio (deterministic), variance, asymmetric
       connectors/               base interface; yfinance (ACTIVE), massive + fmp (present, unused), macro
       db/                       SQLAlchemy engine, models (Timescale hypertables), deps
@@ -140,7 +140,7 @@ Environment variables currently used: `AGENT_PROVIDER`, `AGENT_MODEL`, `DEEPSEEK
 
 - Tests are deterministic. **No network calls and no real LLM calls in tests.**
 - Mock LLM calls with fixtures. Use recorded provider responses for connector tests.
-- Deterministic code (detectors, scorer, gate, partitioner, committee math, CIO rules, ticker validation) gets unit tests with edge cases.
+- Deterministic code (detectors, scorer, gate, persona data slices, committee math, CIO rules, ticker validation) gets unit tests with edge cases.
 - Every bug fix gets a regression test.
 - Prompt-injection cases (fake headlines containing instructions) belong in the test and eval suites, not just in documentation.
 - Evals (quality of LLM behavior) are separate from tests and run on demand and in CI on a small fixed set. See `PROJECT_CONTEXT.md` section 11.2.

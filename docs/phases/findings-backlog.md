@@ -38,8 +38,8 @@ Suggested location: `docs/phases/findings-backlog.md`
 
 ## Phase 4: Four personas and committee logic
 - Found in the first end-to-end run (3b.5): 7 personas fan out against `LLM_MAX_CONCURRENCY=4`. A persona that waits more than `LLM_LIMITER_MAX_WAIT_SECONDS` (60 s) for a concurrency slot raises `AllModelsUnavailableError` (`concurrency_timeout`) and spends one of its 3 Celery retries (2 of 7 did). Under load this can exhaust retries and give partial results. Four personas reduce it; also consider queueing persona tasks per role instead of failing on the slot wait.
-- First, a diagnostic: `partition_for_persona` filters nothing on real snapshots and is reportedly not called in production. Trace where persona data is actually partitioned and prove with a test that, for example, Buffett's prompt contains no news.
-- Partitioner uses a denylist, so unknown keys (including `composite_score`) reach every persona. Switch to an allowlist.
+- [DONE 4.1: `tests/unit/agents/test_persona_input_trace.py`] First, a diagnostic: `partition_for_persona` filters nothing on real snapshots and is reportedly not called in production. Trace where persona data is actually partitioned and prove with a test that, for example, Buffett's prompt contains no news.
+- [DONE 4.2: `agents/data_slices.py` allowlist, applied in `render_persona`] Partitioner uses a denylist, so unknown keys (including `composite_score`) reach every persona. Switch to an allowlist.
 - Consensus needs a fixed 4 votes; with 4 personas only unanimity counts. Use a majority of the verdicts received.
 - Conviction ignores vote direction (a 90% PASS committee can get MONITOR). Make it direction-aware.
 - Asymmetric flag fires on 3 of 7 votes; redefine for 4.
@@ -82,7 +82,7 @@ Gateway race findings from the 3b.6 rerun (GOOG, 4 December 2026):
 - [DONE 3b.6: `backend/.dockerignore`] No `.dockerignore` in `backend/`: the build context was about 475 MB (likely `backend/.venv`), and `COPY . .` puts it in every image.
 - The Celery worker runs as root (Celery's security warning at startup); `celery_beat` does not stop within compose's 10 s and is killed (exit 137).
 - Log lines use an em dash, which a Windows `cmd` console shows as mojibake when reading `docker compose logs`.
-- Unused imports: agents/partitioner.py, routers/pipeline.py (3), tasks/ingest_news.py (2); f-strings without placeholders in routers/demo.py.
+- Unused imports: routers/pipeline.py (3), tasks/ingest_news.py (2); f-strings without placeholders in routers/demo.py.
 - 8 mypy errors in app/ (yfinance_connector.py, fmp.py, pipeline.py, demo.py, wrapper.py).
 - Deprecated pydantic `json_encoders` in `schemas/financial.py:23`.
 - `raise` inside `except` without `from` (`analyse_opportunity.py:198`, `ingest_macro.py:57`); `d != d` NaN check in `yfinance_connector.py:27`; four unneeded `# noqa: BLE001`.

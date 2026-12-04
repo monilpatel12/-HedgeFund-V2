@@ -127,8 +127,8 @@ def _run_graph_sync(
 
     Args:
         persona_name: One of the persona names in AGENTS.
-        data_context: Full opportunity dict; the graph's DataPartitioner filters
-            per-persona before the LLM call.
+        data_context: Full persona data context; the persona's data slice
+            (app/agents/data_slices.py) is applied when its prompt is rendered.
         provider: LLM provider - "deepseek" or "openrouter".
         model: Model string to use for the LLM call.
 
@@ -356,7 +356,7 @@ def run_persona_agent(
 def _restructure_for_partitioner(opportunity: dict) -> dict:
     """Restructure Phase 2 opportunity dict into data-type keyed format.
 
-    The DataPartitioner expects top-level keys matching its taxonomy:
+    The persona data slices (app/agents/data_slices.py) select from these top-level keys:
     fundamentals, price_action, news, insider_trades, macro_indicators. This function
     queries the DB for real financial data and merges it with signal metadata so
     each agent receives substantive data to analyse.
@@ -558,8 +558,8 @@ def fan_out(self, opportunity: dict) -> None:
             return
 
         try:
-            # Restructure into data-type keyed format so DataPartitioner can enforce
-            # information asymmetry per persona (AGNT-07).
+            # Restructure into data-type keyed format; each persona's data slice is applied
+            # when its prompt is rendered (information asymmetry, AGNT-07).
             data_context = _restructure_for_partitioner(opportunity)
 
             logger.info("Fanning out to %d agents for %s (key %s)", AGENT_COUNT, opportunity_id, key)

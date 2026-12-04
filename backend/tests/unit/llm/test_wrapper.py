@@ -724,14 +724,10 @@ async def test_spend_is_added_to_the_month(fake_openai, api_keys, redis_async, m
 def stub_persona(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict]]:
     seen: list[tuple[str, dict]] = []
 
-    def partition_raw(self, persona: str, data: dict) -> dict:
-        seen.append((persona, data))
-        return {"partitioned": True}
-
     def render_persona(self, persona: str, data: dict) -> str:
+        seen.append((persona, data))
         return f"prompt for {persona}"
 
-    monkeypatch.setattr(wrapper.DataPartitioner, "partition_raw", partition_raw)
     monkeypatch.setattr(wrapper.PersonaLoader, "render_persona", render_persona)
     return seen
 
