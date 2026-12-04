@@ -53,7 +53,7 @@ If code and `PROJECT_CONTEXT.md` disagree, do not silently pick one. Tell the ow
 HedgeFund-V2/
   AGENTS.md                     this file
   PROJECT_CONTEXT.md            product, architecture, plan
-  docker-compose.yml            timescaledb, redis, api, celery_worker, celery_beat
+  docker-compose.yml            timescaledb, redis, migrate (one-shot), api, celery_worker, celery_beat
   backend/
     app/
       main.py                   FastAPI app, startup checks, historical backfill
@@ -68,8 +68,8 @@ HedgeFund-V2/
       schemas/                  FinancialSnapshot and related
       signals/                  5 detectors, scorer, quality_gate, queue
       tasks/                    Celery: ingest_*, scan_market, analyse_opportunity, backfill_history
-    alembic/versions/           0001 initial, 0002 detected_signals, 0003 agent_verdicts
-    requirements.txt
+    alembic/versions/           0001 initial, 0002 detected_signals, 0003 agent_verdicts, 0004 timescaledb extension
+    requirements.txt            every direct dependency pinned to the api image's versions
   frontend/                     Vite + React 19 + @xyflow/react + Tailwind (deferred, see rule 9)
   docs/
     HEDGEFUND_AI_PROJECT_GUIDE.md code-derived guide (snapshot, may go stale)
@@ -85,7 +85,8 @@ HedgeFund-V2/
 Run from the repo root unless noted. Requires a `.env` (never commit it).
 
 ```bash
-# Whole stack
+# Whole stack. The one-shot `migrate` service runs `alembic upgrade head` once; api and the
+# Celery services start after it succeeds and the database and Redis are healthy.
 docker compose up --build
 
 # Backend pieces (inside the api/worker containers, or locally with deps installed)
@@ -111,7 +112,7 @@ mypy app tests           # type check (lenient, non-blocking in CI)
 Database tests (`backend/tests/db/`, marker `db`) run against a separate, test-only TimescaleDB container, never the compose database. The fixtures refuse any database not named `hedgefund_test`, apply the Alembic migrations once per session, and truncate every table after each test. Pick any local password for the test container; it is not the one in `.env`. PowerShell:
 
 ```powershell
-docker run -d --name hedgefund-test-db -p 127.0.0.1:5433:5432 -e POSTGRES_USER=hedge -e POSTGRES_PASSWORD=<test-password> timescale/timescaledb:latest-pg16
+docker run -d --name hedgefund-test-db -p 127.0.0.1:5433:5432 -e POSTGRES_USER=hedge -e POSTGRES_PASSWORD=<test-password> timescale/timescaledb:2.26.1-pg16
 docker exec hedgefund-test-db sh -c "until pg_isready -h localhost -U hedge -q; do sleep 1; done; createdb -U hedge hedgefund_test"
 $env:TEST_DATABASE_URL = "postgresql+asyncpg://hedge:<test-password>@localhost:5433/hedgefund_test"
 ```

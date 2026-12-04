@@ -133,14 +133,15 @@ Important implementation details [VERIFIED]:
 | Background jobs | Celery (Redis broker/backend), Celery Beat, Flower |
 | Orchestration | LangGraph 1.1.3 (currently a single-node graph: START -> run_persona -> END) |
 | LLM access | `openai` SDK against OpenAI-compatible endpoints: DeepSeek and OpenRouter |
-| Database | PostgreSQL 16 + TimescaleDB (hypertables), SQLAlchemy 2 (async) + psycopg2 for sync tasks, Alembic |
+| Database | PostgreSQL 16 + TimescaleDB 2.26.1 (image `timescale/timescaledb:2.26.1-pg16`, pinned in compose and CI; hypertables), SQLAlchemy 2 (async) + psycopg2 for sync tasks, Alembic |
 | Cache/queue/pubsub | Redis 7 |
 | Data | yfinance for everything (prices, news, fundamentals, insider, macro) |
 | Validation | Pydantic v2; strict structured output schemas for verdicts |
 | Configuration | pydantic-settings (added Phase 1 to centralize env reads); `app/core/config.py` is the only place that reads configuration; model prices and capabilities in `app/core/llm_config.py` |
 | Resilience | tenacity retries; Redis daily and monthly LLM spend caps (`LLM_DAILY_CAP_USD`, default $1/day; `LLM_MONTHLY_CAP_USD`, default $18/month, enforced from Phase 3a; see 11.6 and 12.6) |
 | Frontend | Vite 6, React 19, TypeScript, Tailwind, shadcn/ui, @xyflow/react (React Flow), dagre (NOT Next.js) |
-| Packaging | Docker Compose: timescaledb, redis, api, celery_worker, celery_beat |
+| Packaging | Docker Compose: timescaledb, redis, migrate (one-shot `alembic upgrade head`), api, celery_worker, celery_beat. The app services wait for healthy timescaledb and redis and a successful migrate. Every direct dependency in `backend/requirements.txt` is pinned (Phase 3b) |
+| Time zones | `tzdata` (added Phase 3b): IANA zone data for `zoneinfo`, used by `MARKET_TIMEZONE`; the slim base image may not ship it |
 | Dev tooling | `backend/requirements-dev.txt` (added Phase 2): pytest, pytest-asyncio (async code paths), pytest-cov (coverage), fakeredis (Redis without a server in tests), ruff (lint), mypy (lenient type check); config in `backend/pyproject.toml`; GitHub Actions workflow `backend-ci.yml` |
 
 ### 5.3 Models in use [VERIFIED]
@@ -176,7 +177,7 @@ Personas use real investors' names as stylistic lenses. Their output is role-pla
 
 ### 5.6 Database [VERIFIED]
 
-Timescale hypertables and tables: `PriceOHLCV`, `Fundamentals`, `InsiderTrade`, `NewsItem`, `DetectedSignal`, `AgentVerdictRecord`, `CIODecisionRecord`. Migrations: 0001 initial, 0002 detected_signals, 0003 agent_verdicts.
+Timescale hypertables and tables: `PriceOHLCV`, `Fundamentals`, `InsiderTrade`, `NewsItem`, `DetectedSignal`, `AgentVerdictRecord`, `CIODecisionRecord`. Migrations: 0001 initial, 0002 detected_signals, 0003 agent_verdicts, 0004 timescaledb extension. `alembic/env.py` runs `CREATE EXTENSION IF NOT EXISTS timescaledb` before any revision, because 0001 already calls `create_hypertable()`; this keeps a fresh database working on any Postgres, not only the timescale image.
 
 ### 5.7 API endpoints today [VERIFIED]
 

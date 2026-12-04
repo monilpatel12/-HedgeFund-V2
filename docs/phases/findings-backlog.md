@@ -21,11 +21,11 @@ Suggested location: `docs/phases/findings-backlog.md`
 ## Phase 3b: Pipeline reliability and config hardening
 - Fan-in has no timeout or partial result; no idempotency for duplicate opportunities.
 - [DONE] Ten Redis clients still use plain `from_url` without explicit timeouts (graph.py:55, scan_market.py:41, ingest_macro.py:31, analyse_opportunity.py x4, routers/pipeline.py, events.py, demo.py). Use the shared helper.
-- Most dependencies in requirements.txt are unpinned. Pin or lock them.
+- [DONE] Most dependencies in requirements.txt are unpinned. Pin or lock them.
 - [DONE] Logging is not configured (`app/core/logging.py`, `LOG_LEVEL`).
-- Compose startup ordering fails on a fresh volume.
+- [DONE] Compose startup ordering fails on a fresh volume (one-shot `migrate` service; services wait on healthchecks, not on the api).
 - [DONE] SQL is built from strings in `detectors/insider_cluster.py:19` and `news_catalyst.py:25`. Use bound parameters.
-- Migrations never create the TimescaleDB extension. Add `CREATE EXTENSION IF NOT EXISTS`.
+- [DONE] Migrations never create the TimescaleDB extension. Add `CREATE EXTENSION IF NOT EXISTS`. (`alembic/env.py` hook plus 0004.)
 - [DONE] Scorer raises KeyError on an unknown signal type (`signals/scorer.py:32`). Now logged with weight 0.
 - [DONE] Config: REDIS_URL should be a SecretStr; validate signal weights (non-negative); parse SECTOR_MAP at startup and require an object; treat a whitespace-only API key as unset.
 - [DONE] `date.today()` depends on the machine timezone (`tasks/backfill_history.py:62`, `tasks/ingest_price.py:26`). Now MARKET_TIMEZONE.
@@ -65,4 +65,4 @@ Suggested location: `docs/phases/findings-backlog.md`
 - 8 mypy errors in app/ (yfinance_connector.py, fmp.py, pipeline.py, demo.py, wrapper.py).
 - Deprecated pydantic `json_encoders` in `schemas/financial.py:23`.
 - `raise` inside `except` without `from` (`analyse_opportunity.py:198`, `ingest_macro.py:57`); `d != d` NaN check in `yfinance_connector.py:27`; four unneeded `# noqa: BLE001`.
-- Remove ruff per-file ignores as files get cleaned. Pin the TimescaleDB image tag in CI. Add a path filter so frontend-only pushes skip backend CI.
+- Remove ruff per-file ignores as files get cleaned. [DONE] Pin the TimescaleDB image tag in CI (2.26.1-pg16). Add a path filter so frontend-only pushes skip backend CI.

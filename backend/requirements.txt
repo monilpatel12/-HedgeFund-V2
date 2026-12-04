@@ -1,21 +1,24 @@
+# Direct dependencies, pinned to the versions installed in the api image (pip freeze, 2026-12-04).
+# Bump deliberately: change one pin, rebuild, run the tests.
 fastapi==0.115.2
-uvicorn[standard]
-sqlalchemy[asyncio]
-alembic
-asyncpg
-sqlalchemy-timescaledb
-celery[redis]
-# Pinned: redis-py changes connection timeout defaults between releases (8.x: socket_timeout=5); bump deliberately.
+uvicorn[standard]==0.55.0
+sqlalchemy[asyncio]==2.1.9
+alembic==1.20.1
+asyncpg==0.32.0
+sqlalchemy-timescaledb==0.4.1
+celery[redis]==5.7.0
+# redis-py changes connection timeout defaults between releases (8.x: socket_timeout=5).
 redis==8.2.0
-flower
-openai>=1.30.0
+flower==2.2.0
+openai==3.62.2
 langgraph==1.1.3
-sse-starlette
-pydantic>=2.0
-pydantic-settings>=2.2
-httpx
-tenacity
-python-dotenv
-psycopg2-binary
-yfinance
-tzdata
+sse-starlette==3.0.3
+pydantic==2.14.4
+pydantic-settings==2.16.3
+httpx==0.29.0
+tenacity==9.2.1
+python-dotenv==1.2.4
+psycopg2-binary==2.9.13
+yfinance==1.8.0
+# IANA time zone data for MARKET_TIMEZONE (zoneinfo); the slim base image may not ship it.
+tzdata==2026.6

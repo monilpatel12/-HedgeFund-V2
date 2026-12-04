@@ -36,6 +36,12 @@ def include_object(object, name, type_, reflected, compare_to):
     return True
 
 
+# Every revision from 0001 on calls create_hypertable(), so the extension must exist before any
+# of them runs. Revision 0001 cannot be edited (already applied), so this runs first in every
+# migration transaction. IF NOT EXISTS makes it a no-op on databases that already have it.
+ENSURE_TIMESCALEDB_SQL = "CREATE EXTENSION IF NOT EXISTS timescaledb"
+
+
 def run_migrations_offline() -> None:
     """Run migrations in 'offline' mode."""
     url = config.get_main_option("sqlalchemy.url")
@@ -48,6 +54,7 @@ def run_migrations_offline() -> None:
     )
 
     with context.begin_transaction():
+        context.execute(ENSURE_TIMESCALEDB_SQL)
         context.run_migrations()
 
 
@@ -67,6 +74,7 @@ def run_migrations_online() -> None:
         )
 
         with context.begin_transaction():
+            context.execute(ENSURE_TIMESCALEDB_SQL)
             context.run_migrations()
 
 
