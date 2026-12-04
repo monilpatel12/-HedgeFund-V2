@@ -1,7 +1,7 @@
 """Committee aggregation with context-weighted voting and regime detection.
 
 The committee aggregates the persona verdicts received into a single CommitteeReport by:
-1. Detecting the market regime (macro / fundamental / momentum / chaos / default).
+1. Detecting the market regime (macro / fundamental / momentum / default).
 2. Applying regime-specific influence weights to each persona's vote.
 3. Computing a direction-aware weighted conviction (see net_bullish_conviction).
 4. Determining consensus and dissent (see majority_consensus and dissenters).
@@ -13,14 +13,12 @@ Regime weights implement the following principles:
 - Macro regime (e.g. crisis, rate shocks): Soros (1.4) > Cohen (1.0) > Ackman (0.9) > Buffett (0.7)
 - Fundamental regime (earnings, value plays): Buffett (1.5) > Ackman (1.2) > Cohen (0.8) > Soros (0.7)
 - Momentum regime (trend, breakout): Cohen (1.5) > Soros (1.0) = Ackman (1.0) > Buffett (0.7)
-- Chaos regime (geopolitical, war, crisis): Soros (1.6) > Cohen (0.9) > Ackman (0.8) > Buffett (0.6)
 - Default (mixed signals): all weights equal at 1.0
 """
 
 from __future__ import annotations
 
 import logging
-import re
 from collections import Counter
 from typing import TYPE_CHECKING
 
@@ -56,12 +54,6 @@ REGIME_WEIGHTS: dict[str, dict[str, float]] = {
         "cohen": 1.5,
         "soros": 1.0,
     },
-    "chaos": {
-        "buffett": 0.6,
-        "ackman": 0.8,
-        "cohen": 0.9,
-        "soros": 1.6,
-    },
     "default": {
         "buffett": 1.0,
         "ackman": 1.0,
@@ -75,41 +67,27 @@ REGIME_WEIGHTS: dict[str, dict[str, float]] = {
 # Regime detection
 # ---------------------------------------------------------------------------
 
-CHAOS_KEYWORDS: frozenset[str] = frozenset({
-    "geopolitical", "crisis", "war", "sanctions", "contagion",
-    "black_swan", "panic", "crash", "collapse", "tariff", "trade_war",
-})
-
-
-def _whole_word_pattern(keyword: str) -> re.Pattern[str]:
-    """A whole-word pattern; an underscore in the keyword matches a space, underscore or hyphen,
-    so "trade_war" matches "trade war" and "trade-war". "war" does not match "software"."""
-    words = (re.escape(word) for word in keyword.split("_"))
-    return re.compile(r"\b" + r"[\s_-]".join(words) + r"\b")
-
-
-_CHAOS_HEADLINE_PATTERNS: dict[str, re.Pattern[str]] = {kw: _whole_word_pattern(kw) for kw in CHAOS_KEYWORDS}
-
-
 def detect_regime(opportunity: dict) -> str:
     """Infer the dominant market regime from the opportunity's signal composition.
 
     Regime is inferred heuristically from signal_types present in the opportunity:
-    - "chaos" if chaos-related signals are present (geopolitical, crisis, war,
-      sanctions, contagion, black_swan)
     - "macro" if macro-related signals are present (yield_curve, credit_spread,
       macro_divergence, liquidity_trap, sector_rotation)
     - "fundamental" if fundamental signals dominate (earnings_quality,
       insider_buying, fundamental_value, free_cash_flow)
     - "momentum" if momentum/technical signals dominate (momentum_breakout,
       price_momentum, volume_spike, relative_strength)
-    - "default" if signals are mixed or unrecognised
+    - "default" if no signal type is recognised
+    Ties go to the earlier regime in that order (macro, fundamental, momentum).
+
+    There is no chaos regime: no data source can detect one yet (removed in Phase 4.5, to be
+    reconsidered with intraday and macro data in Phase 9).
 
     Args:
         opportunity: Opportunity dict from Phase 2 queue.
 
     Returns:
-        One of "chaos", "macro", "fundamental", "momentum", "default".
+        One of "macro", "fundamental", "momentum", "default".
     """
     signal_types: list[str] = []
 
@@ -127,13 +105,6 @@ def detect_regime(opportunity: dict) -> str:
     if opportunity.get("signal_type"):
         signal_types.append(str(opportunity["signal_type"]).lower())
 
-    # Check news headlines for chaos keywords
-    news_headlines = ""
-    if isinstance(opportunity.get("news"), list):
-        for n in opportunity["news"]:
-            if isinstance(n, dict):
-                news_headlines += " " + n.get("headline", "").lower()
-
     macro_keywords = {
         "yield_curve", "credit_spread", "macro_divergence",
         "liquidity_trap", "sector_rotation", "sector_momentum", "macro",
@@ -148,17 +119,11 @@ def detect_regime(opportunity: dict) -> str:
         "relative_strength", "price_breakout", "momentum", "breakout",
     }
 
-    # Check for chaos in both signals and news. Headline keywords match whole words only, and
-    # each keyword counts once across all headlines.
-    chaos_count = sum(1 for s in signal_types if s in CHAOS_KEYWORDS)
-    chaos_count += sum(1 for pattern in _CHAOS_HEADLINE_PATTERNS.values() if pattern.search(news_headlines))
-    
     macro_count = sum(1 for s in signal_types if s in macro_keywords)
     fundamental_count = sum(1 for s in signal_types if s in fundamental_keywords)
     momentum_count = sum(1 for s in signal_types if s in momentum_keywords)
 
     counts = {
-        "chaos": chaos_count,
         "macro": macro_count,
         "fundamental": fundamental_count,
         "momentum": momentum_count,
@@ -171,9 +136,8 @@ def detect_regime(opportunity: dict) -> str:
         regime = dominant
 
     logger.info(
-        "Regime detected: %s (chaos=%d macro=%d fundamental=%d momentum=%d signals=%s)",
+        "Regime detected: %s (macro=%d fundamental=%d momentum=%d signals=%s)",
         regime,
-        chaos_count,
         macro_count,
         fundamental_count,
         momentum_count,

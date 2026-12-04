@@ -174,13 +174,13 @@ Personas use real investors' names as stylistic lenses. Their output is role-pla
 ### 5.5 Committee, CIO, and checks
 
 - **Committee** (`analysis/committee.py`, Phase 4.4). Every rule works on the verdicts received, so a partial committee (3 of 4) is handled like a full one.
-  - Regime: detected from signal types and headlines (macro, fundamental, momentum, chaos, default); regime-specific influence weights per persona (hardcoded for the 4 personas). Headline chaos keywords match whole words only ("war" matches "war" and "trade-war", not "software"; plurals such as "wars" do not match).
+  - Regime: detected from the opportunity's signal types (macro, fundamental, momentum, default; ties go to the earlier one); regime-specific influence weights per persona (hardcoded for the 4 personas). There is no chaos regime: no detector emits a chaos signal and headlines never reach regime detection, so it could not fire; it was removed in Phase 4.5 and is to be reconsidered with intraday and macro data in Phase 9.
   - Consensus: the verdict held by a strict majority (more than half) of the verdicts received: 3 of 4, or 2 of 3. Otherwise (2-2, 2-1-1, 1-1-1-1, no verdicts) consensus is `SPLIT`. WAIT is an ordinary verdict and needs a majority too.
   - Weighted conviction (0 to 100) is direction-aware: each verdict adds confidence x weight x direction (BUY +1, PASS -1, HOLD and WAIT 0), divided by the total weight of all verdicts; a net lean to PASS is floored at 0. A unanimous BUY committee gets its weighted mean confidence; a unanimous PASS committee gets 0.
   - Dissent: with a consensus, everyone who voted otherwise. In a SPLIT, everyone outside the two strongest sides, where sides rank by vote count, then total confidence, then the fixed order BUY, HOLD, PASS, WAIT. A 2-2 split has no dissent.
 - **Variance** (`analysis/variance.py`): flags rounds where confidence standard deviation is below a threshold (default 8.0, `AGENT_VARIANCE_THRESHOLD`) as possible fake consensus (logged only). Committees of 0 or 1 verdicts are not judged.
 - **Asymmetric** (`analysis/asymmetric.py`): flags a "10X asymmetric" case when BUY is at least `ASYMMETRIC_MIN_BUY_SHARE` (default 0.75: 3 of 4, or 3 of 3) of the verdicts received and the BUY verdicts average at least `ASYMMETRIC_MIN_AVG_CONFIDENCE` (default 70); payoff "5x-10x" at or above `ASYMMETRIC_HIGH_PAYOFF_CONFIDENCE` (default 80), else "3x-5x". All edges are inclusive and compared exactly.
-- **CIO** (`analysis/cio.py`): deterministic. Conviction score = weighted conviction rounded half up (64.5 -> 65) and clamped to 0..100; allocation tiers compare that integer (>=80 -> 8%, >=65 -> 5%, >=50 -> 3%, >=35 -> 1.5%, else 0; asymmetric multiplier 1.5x capped 10%); final verdict: WAIT consensus -> WAIT (0%), BUY with score >= 40 -> INVEST, other BUY or HOLD -> MONITOR, SPLIT with score >= 40 -> MONITOR, PASS consensus or SPLIT below 40 -> PASS.
+- **CIO** (`analysis/cio.py`): deterministic. Conviction score = weighted conviction rounded half up (64.5 -> 65) and clamped to 0..100; risk rating from the confidence standard deviation against `CIO_RISK_MEDIUM_ABOVE` (8), `CIO_RISK_HIGH_ABOVE` (15) and `CIO_RISK_VERY_HIGH_ABOVE` (25), which must ascend; time horizon is the most common persona horizon (first seen wins a tie); allocation tiers compare that integer (>=80 -> 8%, >=65 -> 5%, >=50 -> 3%, >=35 -> 1.5%, else 0; asymmetric multiplier 1.5x capped 10%); final verdict: WAIT consensus -> WAIT (0%), BUY with score >= 40 -> INVEST, other BUY or HOLD -> MONITOR, SPLIT with score >= 40 -> MONITOR, PASS consensus or SPLIT below 40 -> PASS.
 
 ### 5.6 Database [VERIFIED]
 
@@ -458,10 +458,10 @@ Code touchpoints for the change (4.3 = done in Phase 4.3):
 - `agents/personas/*.md`: the three unused prompts removed; the four kept prompts bumped to version 1.1.0 (4.3)
 - `agents/graph.py`: docstring and persona list (4.3)
 - `tasks/analyse_opportunity.py`: `AGENTS` from `PERSONAS`, fan-out of 4, `PERSONA_MIN_QUORUM` default 3 (4.3)
-- `analysis/committee.py`: regime weights (removed personas dropped in 4.3); majority consensus, direction-aware conviction, documented tie-break, whole-word chaos keywords (4.4)
+- `analysis/committee.py`: regime weights (removed personas dropped in 4.3); majority consensus, direction-aware conviction, documented tie-break (4.4); chaos regime removed (4.5)
 - `analysis/asymmetric.py`: BUY share and confidence thresholds from config (4.4)
 - `analysis/variance.py`: 0 or 1 verdicts not flagged (4.4); threshold (8.0 std dev was set for 7)
-- `analysis/cio.py`: check allocation and verdict rules; remove or reframe advice-shaped output
+- `analysis/cio.py`: conviction rounds half up, PASS never MONITOR (4.4); risk cutoffs from config, dead `StatisticsError` branch removed (4.5); advice-shaped output (INVEST, `suggested_allocation_pct`) left for Phase 12
 - `agents/schemas.py`: docstrings (already count-neutral)
 - `routers/demo.py`: personas list, from `PERSONAS` (4.3)
 - Frontend: the removed personas' colour, name and pipeline-node entries deleted (4.3, approved exception to rule 9); the redesign is later
@@ -681,7 +681,7 @@ Limits are from the provider dashboards (December 2026) and change without notic
 
 ### Milestone B: Product shape
 
-**Phase 4: Four personas.** `AGENTS` becomes buffett, cohen, soros, ackman. Update partitioner, loader, committee weights and WAIT rule, asymmetric and variance thresholds, demo router, schema docstrings; archive the other persona prompts; update tests. Exit: pipeline runs with 4 personas; tests green.
+**Phase 4: Four personas. [DONE]** `AGENTS` becomes buffett, cohen, soros, ackman. Update partitioner, loader, committee weights and WAIT rule, asymmetric and variance thresholds, demo router, schema docstrings; archive the other persona prompts; update tests. Exit: pipeline runs with 4 personas; tests green. Done (4.1 to 4.5): a persona input diagnostic; allowlist data slices applied in `render_persona`; four personas defined once as `PERSONAS`, the other three prompts removed, quorum 3 of 4; committee math for four votes (majority consensus, direction-aware conviction, documented tie-break, asymmetric thresholds from config, round-half-up tiers, no variance flag below 2 verdicts); CIO risk cutoffs in config and the dead `StatisticsError` branch removed; the chaos regime removed because nothing could trigger it (Phase 9 backlog). Verified end-to-end run (AAOI, 2026-12-04, quality gate bypassed by the run script, no signals): 4 of 4 personas, 1 min 10 s from fan-out to decision; Buffett, Ackman and Soros served by the primary kimi model in one attempt, Cohen by the first fallback (nemotron) after 3 attempts; regime default, consensus PASS, conviction 0, final verdict PASS, risk MEDIUM, not partial. INVEST and `suggested_allocation_pct` are unchanged (Phase 12).
 
 **Phase 5: Ticker model and validation.** Symbol universe and validator (US and TSX stocks and ETFs), canonical symbol format, active-tickers set (Redis with TTL), API to add, list, and remove tickers with per-session caps; the env watchlist becomes only a seed list. Exit: user-supplied tickers flow through ingestion and scanning; invalid input is rejected.
 

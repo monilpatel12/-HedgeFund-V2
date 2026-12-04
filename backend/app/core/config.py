@@ -15,10 +15,10 @@ from __future__ import annotations
 import json
 from datetime import UTC, date, datetime
 from functools import lru_cache
-from typing import Literal, get_args
+from typing import Literal, Self, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ProviderType = Literal["deepseek", "openrouter", "nvidia", "google"]
@@ -112,6 +112,12 @@ class Settings(BaseSettings):
     asymmetric_min_buy_share: float = Field(default=0.75, gt=0.5, le=1.0)
     asymmetric_min_avg_confidence: float = Field(default=70.0, ge=0, le=100)
     asymmetric_high_payoff_confidence: float = Field(default=80.0, ge=0, le=100)
+    # CIO risk rating from the committee's confidence standard deviation (app/analysis/cio.py):
+    # above very_high -> VERY_HIGH, above high -> HIGH, above medium -> MEDIUM, else LOW.
+    # Must be in ascending order (checked below).
+    cio_risk_medium_above: float = Field(default=8.0, ge=0)
+    cio_risk_high_above: float = Field(default=15.0, ge=0)
+    cio_risk_very_high_above: float = Field(default=25.0, ge=0)
 
     # --- LLM provider and model ---
     agent_provider: ProviderType = "nvidia"
@@ -190,6 +196,15 @@ class Settings(BaseSettings):
         except (ZoneInfoNotFoundError, ValueError) as exc:
             raise ValueError(f"MARKET_TIMEZONE is not a known IANA time zone: {value!r}") from exc
         return value
+
+    @model_validator(mode="after")
+    def _check_cio_risk_order(self) -> Self:
+        if not self.cio_risk_medium_above <= self.cio_risk_high_above <= self.cio_risk_very_high_above:
+            raise ValueError(
+                "CIO risk cutoffs must ascend: CIO_RISK_MEDIUM_ABOVE <= CIO_RISK_HIGH_ABOVE "
+                "<= CIO_RISK_VERY_HIGH_ABOVE"
+            )
+        return self
 
     @property
     def watchlist(self) -> list[str]:

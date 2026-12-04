@@ -21,19 +21,14 @@ from tests.factories import OPPORTUNITY_ID, make_asymmetric_result, make_verdict
 
 # One signal type that triggers each non-default regime.
 REGIME_TRIGGERS = {
-    "chaos": "geopolitical",
     "macro": "yield_curve",
     "fundamental": "earnings_quality",
     "momentum": "momentum_breakout",
 }
 
 
-def opportunity_with(*signal_types: str, headlines: tuple[str, ...] = ()) -> dict[str, Any]:
-    return {
-        "ticker": "TEST",
-        "signals": [{"signal_type": st, "score": 0.5} for st in signal_types],
-        "news": [{"headline": h} for h in headlines],
-    }
+def opportunity_with(*signal_types: str) -> dict[str, Any]:
+    return {"ticker": "TEST", "signals": [{"signal_type": st, "score": 0.5} for st in signal_types]}
 
 
 def aggregate(verdicts: list, opportunity: dict[str, Any] | None = None, asymmetric: dict[str, Any] | None = None):
@@ -90,30 +85,20 @@ def test_top_level_signal_type_is_counted() -> None:
     assert detect_regime({"signal_type": "Insider_Cluster"}) == "fundamental"
 
 
-def test_chaos_keyword_in_headline() -> None:
-    assert detect_regime(opportunity_with(headlines=("New sanctions announced",))) == "chaos"
+# --- No chaos regime (removed in Phase 4.5) ---
 
 
-@pytest.mark.parametrize(
-    "headline",
-    ["Company wins software award", "Analysts issue a warning", "Crashed servers restored", "Warfarin trial"],
-)
-def test_headline_keywords_do_not_match_inside_other_words(headline: str) -> None:
-    assert detect_regime(opportunity_with(headlines=(headline,))) == "default"
+def test_there_is_no_chaos_regime() -> None:
+    assert set(REGIME_WEIGHTS) == {"macro", "fundamental", "momentum", "default"}
 
 
-@pytest.mark.parametrize(
-    "headline",
-    ["War breaks out", "Fears of war.", "New sanctions, again", "Trade war fears", "Trade-war fears", "A black swan"],
-)
-def test_headline_keywords_match_whole_words(headline: str) -> None:
-    assert detect_regime(opportunity_with(headlines=(headline,))) == "chaos"
+@pytest.mark.parametrize("signal_type", ["geopolitical", "crisis", "war", "sanctions", "black_swan"])
+def test_former_chaos_signal_types_are_unrecognised(signal_type: str) -> None:
+    assert detect_regime(opportunity_with(signal_type)) == "default"
 
 
-def test_each_chaos_keyword_counts_once_across_all_headlines() -> None:
-    opportunity = opportunity_with(
-        "volume_spike", "price_breakout", headlines=("Debt crisis deepens", "Crisis spreads", "Crisis talks")
-    )
+def test_headlines_do_not_affect_the_regime() -> None:
+    opportunity = {**opportunity_with("volume_spike"), "news": [{"headline": "War, sanctions and a market crash"}]}
 
     assert detect_regime(opportunity) == "momentum"
 
@@ -142,17 +127,16 @@ def test_none_opportunity_raises() -> None:
         detect_regime(None)  # type: ignore[arg-type]
 
 
-# --- detect_regime: ties go to the earlier regime (chaos, macro, fundamental, momentum) ---
+# --- detect_regime: ties go to the earlier regime (macro, fundamental, momentum) ---
 
 
 @pytest.mark.parametrize(
     ("signal_types", "regime"),
     [
-        (("geopolitical", "yield_curve"), "chaos"),
         (("yield_curve", "insider_cluster"), "macro"),
         (("insider_cluster", "volume_spike"), "fundamental"),
         (("sector_momentum", "volume_spike"), "macro"),
-        (("geopolitical", "volume_spike"), "chaos"),
+        (("yield_curve", "insider_cluster", "volume_spike"), "macro"),
     ],
 )
 def test_regime_ties(signal_types: tuple[str, ...], regime: str) -> None:

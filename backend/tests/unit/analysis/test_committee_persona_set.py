@@ -28,7 +28,6 @@ EXPECTED_REGIME_WEIGHTS = {
     "macro": {"buffett": 0.7, "ackman": 0.9, "cohen": 1.0, "soros": 1.4},
     "fundamental": {"buffett": 1.5, "ackman": 1.2, "cohen": 0.8, "soros": 0.7},
     "momentum": {"buffett": 0.7, "ackman": 1.0, "cohen": 1.5, "soros": 1.0},
-    "chaos": {"buffett": 0.6, "ackman": 0.8, "cohen": 0.9, "soros": 1.6},
     "default": dict.fromkeys(PERSONAS, 1.0),
 }
 
@@ -73,7 +72,7 @@ def test_every_regime_weights_exactly_the_personas(regime: str) -> None:
 
 
 def test_regimes() -> None:
-    assert set(REGIME_WEIGHTS) == {"macro", "fundamental", "momentum", "chaos", "default"}
+    assert set(REGIME_WEIGHTS) == {"macro", "fundamental", "momentum", "default"}
 
 
 def test_default_quorum_is_three_of_four(monkeypatch: pytest.MonkeyPatch) -> None:

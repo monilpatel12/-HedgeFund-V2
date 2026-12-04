@@ -9,8 +9,9 @@ Decision rules:
 - allocation tiers, compared on the integer conviction_score:
   >=80 → 8%, >=65 → 5%, >=50 → 3%, >=35 → 1.5%, else 0%
   (asymmetric_flag applies a 1.5x multiplier, capped at 10%)
-- risk_rating derived from variance_score
-- time_horizon = statistical mode of individual agent time_horizon values
+- risk_rating from variance_score against the CIO_RISK_* cutoffs in config (defaults: >25 VERY_HIGH,
+  >15 HIGH, >8 MEDIUM, else LOW)
+- time_horizon = most common agent time_horizon; a tie goes to the one seen first
 - key_catalysts = unique upside_scenario strings from BUY verdicts (up to 5)
 - kill_conditions = risks from lower-confidence agents (up to 5)
 - final_verdict:
@@ -31,6 +32,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import TYPE_CHECKING
 
 from app.agents.schemas import CIODecision, CommitteeReport
+from app.core.config import get_settings
 
 if TYPE_CHECKING:
     pass
@@ -81,28 +83,23 @@ def make_cio_decision(report: CommitteeReport) -> CIODecision:
     # -----------------------------------------------------------------
     # Risk rating from variance
     # -----------------------------------------------------------------
+    settings = get_settings()
     variance = report.variance_score
-    if variance > 25:
+    if variance > settings.cio_risk_very_high_above:
         risk_rating = "VERY_HIGH"
-    elif variance > 15:
+    elif variance > settings.cio_risk_high_above:
         risk_rating = "HIGH"
-    elif variance > 8:
+    elif variance > settings.cio_risk_medium_above:
         risk_rating = "MEDIUM"
     else:
         risk_rating = "LOW"
 
     # -----------------------------------------------------------------
-    # Time horizon: mode of agent time_horizon values
+    # Time horizon: mode of agent time_horizon values. statistics.mode returns the first mode
+    # seen when several tie, and the list is never empty here.
     # -----------------------------------------------------------------
     horizons = [v.time_horizon for v in report.verdicts if v.time_horizon]
-    if horizons:
-        try:
-            time_horizon = statistics.mode(horizons)
-        except statistics.StatisticsError:
-            # Multiple modes — pick the first (deterministic)
-            time_horizon = horizons[0]
-    else:
-        time_horizon = "unknown"
+    time_horizon = statistics.mode(horizons) if horizons else "unknown"
 
     # -----------------------------------------------------------------
     # Key catalysts: unique upside scenarios from BUY verdicts (up to 5)

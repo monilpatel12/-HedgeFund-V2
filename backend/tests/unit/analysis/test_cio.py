@@ -1,8 +1,10 @@
 import pytest
+from pydantic import ValidationError
 
 from app.analysis.asymmetric import evaluate_asymmetric
 from app.analysis.cio import conviction_score, make_cio_decision
 from app.analysis.committee import aggregate_committee
+from app.core.config import Settings
 from tests.factories import OPPORTUNITY_ID, make_report, make_verdict, make_verdicts
 
 # --- Allocation tiers: >=80 -> 8, >=65 -> 5, >=50 -> 3, >=35 -> 1.5, else 0 ---
@@ -172,6 +174,38 @@ def test_pass_verdict_can_carry_an_allocation() -> None:
 )
 def test_risk_rating(variance: float, rating: str) -> None:
     assert make_cio_decision(make_report(variance_score=variance)).risk_rating == rating
+
+
+@pytest.mark.parametrize(
+    ("variance", "rating"),
+    [(5.0, "LOW"), (5.01, "MEDIUM"), (10.0, "MEDIUM"), (10.01, "HIGH"), (20.0, "HIGH"), (20.01, "VERY_HIGH")],
+)
+def test_risk_cutoffs_come_from_config(monkeypatch: pytest.MonkeyPatch, variance: float, rating: str) -> None:
+    monkeypatch.setenv("CIO_RISK_MEDIUM_ABOVE", "5")
+    monkeypatch.setenv("CIO_RISK_HIGH_ABOVE", "10")
+    monkeypatch.setenv("CIO_RISK_VERY_HIGH_ABOVE", "20")
+
+    assert make_cio_decision(make_report(variance_score=variance)).risk_rating == rating
+
+
+@pytest.mark.parametrize(
+    ("medium", "high", "very_high"),
+    [("16", "15", "25"), ("8", "26", "25"), ("30", "15", "25")],
+)
+def test_risk_cutoffs_must_ascend(monkeypatch: pytest.MonkeyPatch, medium: str, high: str, very_high: str) -> None:
+    monkeypatch.setenv("CIO_RISK_MEDIUM_ABOVE", medium)
+    monkeypatch.setenv("CIO_RISK_HIGH_ABOVE", high)
+    monkeypatch.setenv("CIO_RISK_VERY_HIGH_ABOVE", very_high)
+
+    with pytest.raises(ValidationError, match="CIO risk cutoffs must ascend"):
+        Settings()  # type: ignore[call-arg]
+
+
+def test_equal_risk_cutoffs_are_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("CIO_RISK_MEDIUM_ABOVE", "CIO_RISK_HIGH_ABOVE", "CIO_RISK_VERY_HIGH_ABOVE"):
+        monkeypatch.setenv(name, "10")
+
+    assert make_cio_decision(make_report(variance_score=10.01)).risk_rating == "VERY_HIGH"
 
 
 # --- Time horizon: mode of verdict horizons ---
