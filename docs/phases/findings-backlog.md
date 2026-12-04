@@ -47,6 +47,7 @@ Suggested location: `docs/phases/findings-backlog.md`
 - [DONE 4.4: check skipped below 2 verdicts] Variance flags committees of 0 or 1 verdicts as "converged sycophantically".
 - [DONE 4.5: `CIO_RISK_*_ABOVE` settings; branch removed] CIO risk cutoffs (8, 15, 25) are hardcoded; dead `StatisticsError` branch (`cio.py:88-90`).
 - [DONE 4.5: removed; no detector emits a chaos signal and headlines never reach `detect_regime`] Chaos regime never triggers in practice. Wire it or remove it.
+- [DONE 4.6: prompts rewritten to their slices, version 1.2.0, tested in `tests/unit/agents/test_persona_prompts.py`] Persona prompts contradicted their data slices (Cohen and Ackman told they had no news or insider data, Soros told he had news), and only Soros offered WAIT. All four now offer BUY, HOLD, PASS and WAIT with one shared meaning.
 
 ## Phase 5: Ticker model
 - Watchlist is not uppercased or de-duplicated (`aapl` and `AAPL` are two tickers).
@@ -63,7 +64,11 @@ Suggested location: `docs/phases/findings-backlog.md`
 - insider_cluster: `trade_type` must be exactly lowercase `buy`.
 - Detectors read the database clock (`NOW()`); add an `as_of` parameter.
 - Scorer averages instead of adding, so a weak second signal can lower the score.
+- The variance threshold (`AGENT_VARIANCE_THRESHOLD`, 8.0 confidence points standard deviation) was set for 7 personas; recalibrate it for 4. `MINIMUM_VARIANCE_THRESHOLD` in `analysis/variance.py` is read once at import time, so a settings change after import (or a test override) is ignored; read it from `get_settings()` at call time.
 - Reconsider a chaos (crisis) regime once intraday and macro data exist (removed in 4.5 because nothing could trigger it): it needs a real source, such as a market-wide drawdown, a VIX spike or a macro shock detector, not keywords in per-ticker headlines, which are untrusted text.
+
+## Phase 11: Prompt-injection defenses
+- Raw news text (headlines and summaries, untrusted) still goes into the persona SYSTEM prompt through `{{data_context_json}}` for every persona whose slice includes `news` (Cohen, Ackman). The 4.6 prompts only tell the model it is untrusted; move it out of the system prompt, delimit it and add the quarantine step (`PROJECT_CONTEXT.md` section 11.3). `tests/unit/agents/test_persona_input_trace.py` pins the current behaviour with a `# NOTE:`.
 
 ## Phase 12: Ticker Brief
 - Partial committee results are stored (`cio_decisions.is_partial`, `missing_personas`) and sent in `DECISION_MADE`, but `/api/v1/opportunities` does not return them yet; failed runs (`opportunity_runs`) are not exposed at all.

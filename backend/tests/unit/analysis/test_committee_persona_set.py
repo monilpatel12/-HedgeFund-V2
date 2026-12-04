@@ -59,7 +59,7 @@ def test_there_is_one_prompt_file_per_persona_and_no_other() -> None:
 
 @pytest.mark.parametrize("persona", sorted(PERSONAS))
 def test_each_prompt_has_a_bumped_version_header(persona: str) -> None:
-    assert PersonaLoader().load_persona(persona).splitlines()[1] == "# Version: 1.1.0"
+    assert PersonaLoader().load_persona(persona).splitlines()[1] == "# Version: 1.2.0"
 
 
 def test_data_slices_cover_exactly_the_personas() -> None:
