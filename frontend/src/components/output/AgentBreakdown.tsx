@@ -8,10 +8,8 @@ const PERSONA_CONFIG: Record<
   { displayName: string; dotClass: string }
 > = {
   buffett: { displayName: 'Warren Buffett', dotClass: 'bg-amber-400' },
-  munger: { displayName: 'Charlie Munger', dotClass: 'bg-violet-400' },
   ackman: { displayName: 'Bill Ackman', dotClass: 'bg-cyan-400' },
   cohen: { displayName: 'Steve Cohen', dotClass: 'bg-pink-400' },
-  dalio: { displayName: 'Ray Dalio', dotClass: 'bg-sky-400' },
 }
 
 function getPersonaConfig(persona: string) {

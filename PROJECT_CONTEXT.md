@@ -16,13 +16,13 @@ Status labels used below:
 
 HedgeFund AI is a stock research and decision-support system for **US and TSX stocks and ETFs**.
 
-Today it is a working prototype: a scheduled pipeline ingests data, detects signals, and has 7 LLM investor personas (each seeing only a restricted slice of data) produce verdicts, which a deterministic committee and CIO layer aggregates. A React Flow UI shows the pipeline live.
+Today it is a working prototype: a scheduled pipeline ingests data, detects signals, and has 4 LLM investor personas (each seeing only a restricted slice of data) produce verdicts, which a deterministic committee and CIO layer aggregates. A React Flow UI shows the pipeline live.
 
 It is being upgraded into a **production-grade AI engineering project**:
 - user-supplied tickers (US and TSX stocks and ETFs) instead of a fixed watchlist
 - a richer **Ticker Brief**: latest news, fundamentals, next earnings date, expectations vs reality, and a plain-language explanation of why the stock is moving
 - a genuine **Move Explainer agent** where the LLM decides which tools to call to find the real cause (company, sector leader, sector, macro, geopolitics)
-- personas cut from 7 to 4
+- personas cut from 7 to 4 **[DONE in Phase 4.3]**
 - fresher data and a more reliable news provider
 - real tests, evals, prompt-injection defenses, guardrails, and observability
 - a redesigned frontend, built last
@@ -122,7 +122,7 @@ React Flow UI
 Important implementation details [VERIFIED]:
 - **Price ingestion fetches daily bars only** (`history(start=yesterday, end=today)`, default daily interval). The 5-minute schedule refreshes daily bars; there is no intraday data today.
 - **Fan-in uses a Redis HINCRBY counter**, not a Celery chord. `AGENT_COUNT = len(AGENTS)`, so the persona set is one list in `tasks/analyse_opportunity.py`.
-- Persona tasks retry up to 3 times when no model is available (countdown 15 to 120 s); other errors fail at once. **[Phase 3b]** A persona that never reports no longer blocks the result: `fan_out` schedules `finalize_fan_in` `PERSONA_FANIN_TIMEOUT_SECONDS` (default 600) after fan-out. The last verdict or the deadline, whichever first claims `committee:claim:{opportunity_id}` (Redis SET NX), starts `run_committee`, so it runs once. With at least `PERSONA_MIN_QUORUM` verdicts (default: a majority of `AGENTS`, 4 of 7) the committee runs; if personas are missing the stored decision has `cio_decisions.is_partial = true` and `missing_personas` (JSON list), and `DECISION_MADE` carries `partial` and `missing_personas`. With fewer, the run is marked failed in `opportunity_runs` with the reason and an `ANALYSIS_FAILED` event is published. A crash inside the committee also marks the run failed.
+- Persona tasks retry up to 3 times when no model is available (countdown 15 to 120 s); other errors fail at once. **[Phase 3b]** A persona that never reports no longer blocks the result: `fan_out` schedules `finalize_fan_in` `PERSONA_FANIN_TIMEOUT_SECONDS` (default 600) after fan-out. The last verdict or the deadline, whichever first claims `committee:claim:{opportunity_id}` (Redis SET NX), starts `run_committee`, so it runs once. With at least `PERSONA_MIN_QUORUM` verdicts (default 3 of the 4 personas) the committee runs; if personas are missing the stored decision has `cio_decisions.is_partial = true` and `missing_personas` (JSON list), and `DECISION_MADE` carries `partial` and `missing_personas`. With fewer, the run is marked failed in `opportunity_runs` with the reason and an `ANALYSIS_FAILED` event is published. A crash inside the committee also marks the run failed.
 - **Idempotency [Phase 3b].** Key: `ticker:trading_day:sorted signal types` (trading day = date of `detected_at` in `MARKET_TIMEZONE`; scores are excluded because every scan re-detects the same signals with slightly different scores). `fan_out` claims it with Redis `SET NX` (`opp:analysis:{key}`, 26 h TTL) and then with a unique row in `opportunity_runs` (plain table, not a hypertable, so the key can be unique on its own; status `running`, `complete`, `partial` or `failed`). Either claim already held means a duplicate, which is skipped. This sits behind the scanner's existing per-ticker enqueue dedup (`opp:dedup:{ticker}`, `OPPORTUNITY_DEDUP_TTL_SECONDS`).
 - **Macro snapshot** is the latest daily close for `^VIX`, `^TNX`, `^IRX`, `DX-Y.NYB`, `^GSPC`, `CL=F`, cached in Redis (TTL 30 min), refreshed every 15 min. It is not real-time.
 - **News** comes only from yfinance `Ticker.news`. The `NewsItem.sentiment` column exists but nothing populates it. `news_catalyst` uses keyword `ILIKE` matching, with SQL assembled from env-configured keywords.
@@ -158,7 +158,7 @@ Prices now live in the model catalog, `MODEL_CATALOG` in `app/core/llm_config.py
 
 ### 5.4 Personas and information asymmetry
 
-Seven personas, each a Markdown prompt in `backend/app/agents/personas/`: buffett, munger, ackman, cohen, dalio, soros, druckenmiller (Phase 4 keeps buffett, cohen, soros, ackman). Each persona sees only its data slice, an allowlist of top-level keys of the persona data context defined in one place, `backend/app/agents/data_slices.py` (`PERSONA_SLICES`), to prevent sycophantic consensus. `PersonaLoader.render_persona` applies the slice, so no persona prompt can be built from unfiltered data. Every slice includes the identity keys `ticker` and `detected_at`; any other key, including `composite_score` (computed from every signal) and any key added later, reaches no persona.
+Four personas, each a Markdown prompt in `backend/app/agents/personas/`: buffett, cohen, soros, ackman. The set is defined once, as `PERSONAS` in `backend/app/core/config.py`; fan-out, the prompt loader, the demo router and the tests read it from there, and tests check that the prompt files, data slices and regime weights cover exactly this set. Each persona sees only its data slice, an allowlist of top-level keys of the persona data context defined in one place, `backend/app/agents/data_slices.py` (`PERSONA_SLICES`), to prevent sycophantic consensus. `PersonaLoader.render_persona` applies the slice, so no persona prompt can be built from unfiltered data. Every slice includes the identity keys `ticker` and `detected_at`; any other key, including `composite_score` (computed from every signal) and any key added later, reaches no persona.
 
 | Persona | Data keys allowed (besides `ticker`, `detected_at`) |
 |---|---|
@@ -166,9 +166,6 @@ Seven personas, each a Markdown prompt in `backend/app/agents/personas/`: buffet
 | cohen | price action, news, insider trades |
 | soros | macro indicators, price action |
 | ackman | fundamentals, news, insider trades |
-| munger (removed in 4.3) | fundamentals, news |
-| dalio (removed in 4.3) | price action, news |
-| druckenmiller (removed in 4.3) | news, price action, macro indicators, insider trades |
 
 No data exists yet for two parts of the intended slices: long-term price history for Buffett (`price_action` holds at most 30 days) and market-level news for Soros (`news` is company news only).
 
@@ -176,7 +173,7 @@ Personas use real investors' names as stylistic lenses. Their output is role-pla
 
 ### 5.5 Committee, CIO, and checks
 
-- **Committee** (`analysis/committee.py`): detects a regime (macro, fundamental, momentum, chaos, default) and applies regime-specific influence weights per persona (weights are hardcoded for 7 personas). If 2 or more personas say WAIT, consensus is WAIT.
+- **Committee** (`analysis/committee.py`): detects a regime (macro, fundamental, momentum, chaos, default) and applies regime-specific influence weights per persona (weights are hardcoded for the 4 personas). If 2 or more personas say WAIT, consensus is WAIT.
 - **Variance** (`analysis/variance.py`): rejects rounds where confidence standard deviation is below a threshold (default 8.0, `AGENT_VARIANCE_THRESHOLD`) to catch fake consensus.
 - **Asymmetric** (`analysis/asymmetric.py`): flags a "10X asymmetric" case when there are at least 3 BUY votes and average conviction at least 70 (calibrated for a larger panel).
 - **CIO** (`analysis/cio.py`): deterministic. Conviction = weighted conviction; allocation tiers (>=80 -> 8%, >=65 -> 5%, >=50 -> 3%, >=35 -> 1.5%, else 0; asymmetric multiplier 1.5x capped 10%); final verdict INVEST / MONITOR / PASS / WAIT.
@@ -202,9 +199,9 @@ Timescale hypertables and tables: `PriceOHLCV`, `Fundamentals`, `InsiderTrade`, 
 3. **LangGraph is decorative.** One node, no real orchestration.
 4. **yfinance is the only active data source** for prices, news, fundamentals, insider, and macro. It is unofficial, can rate-limit or IP-ban, and has no uptime guarantee. `connectors/massive.py` and `connectors/fmp.py` exist but nothing uses them.
 5. **Data is stale for real-world use:** only daily price bars, news every 15 min, scans every 15 min, all on a fixed list, all hours.
-6. **News flows into persona prompts through the `{{data_context_json}}` template.** Munger, Dalio, Soros, and Druckenmiller see news. No sanitization or quarantine exists. This is a prompt-injection surface.
+6. **News flows into persona prompts through the `{{data_context_json}}` template.** Cohen and Ackman see news (Phase 4.2 slices). No sanitization or quarantine exists. This is a prompt-injection surface.
 7. **Advice-shaped output:** CIO `suggested_allocation_pct` and `INVEST`.
-8. **Committee, variance, and asymmetric logic are calibrated for 7 personas** (docstrings were made count-neutral in Phase 1).
+8. **Committee, variance, and asymmetric logic are calibrated for 7 personas** (docstrings were made count-neutral in Phase 1). The committee has 4 personas since Phase 4.3; the recalibration is Phase 4.4.
 9. **Demo endpoint is fake** (random verdicts), not representative for visitors.
 10. **Stale docs:** `docs/archive/.planning/` describes a different stack. Ignore it.
 11. **Fragile model routing:** one env-configured free model for all personas; free slugs get retired often.
@@ -438,7 +435,7 @@ Define narrow interfaces (for example `NewsProvider`, `QuoteProvider`, `Earnings
 
 ---
 
-## 10. Personas: 7 to 4 [DECIDED]
+## 10. Personas: 7 to 4 [DECIDED; DONE in Phase 4.3]
 
 Reason: lower cost and latency, less redundancy, and a cleaner interview story. Munger overlaps Buffett; Dalio and Druckenmiller overlap Soros and Cohen.
 
@@ -450,19 +447,20 @@ Decided four (confirmed by the owner; the other three personas are removed, not 
 
 The owner confirmed this set directly, so no redundancy study is required before the cut. Optional later: once evals exist, measure pairwise agreement among the 4 to confirm each adds distinct signal, and record the result here.
 
-Code touchpoints for the change:
-- `agents/loader.py`: `VALID_PERSONAS`
-- `agents/data_slices.py`: `PERSONA_SLICES` (allowlist, Phase 4.2)
-- `agents/personas/*.md`: remove or archive unused prompts
-- `agents/graph.py`: docstring and persona list
-- `tasks/analyse_opportunity.py`: `PERSONA_MODEL_MAP` and fan-out
-- `analysis/committee.py`: regime weights (re-derive for 4), WAIT rule (2 or more WAIT), consensus logic
+Code touchpoints for the change (4.3 = done in Phase 4.3):
+- `core/config.py`: `PERSONAS`, the one source for the persona set (4.3)
+- `agents/loader.py`: `VALID_PERSONAS`, now derived from `PERSONAS` (4.3)
+- `agents/data_slices.py`: `PERSONA_SLICES` (allowlist, Phase 4.2; four entries since 4.3)
+- `agents/personas/*.md`: the three unused prompts removed; the four kept prompts bumped to version 1.1.0 (4.3)
+- `agents/graph.py`: docstring and persona list (4.3)
+- `tasks/analyse_opportunity.py`: `AGENTS` from `PERSONAS`, fan-out of 4, `PERSONA_MIN_QUORUM` default 3 (4.3)
+- `analysis/committee.py`: regime weights (removed personas dropped in 4.3; re-derive for 4), WAIT rule (2 or more WAIT), consensus logic
 - `analysis/asymmetric.py`: thresholds (at least 3 BUY and average conviction at least 70 need recalibration for 4)
 - `analysis/variance.py`: threshold (8.0 std dev was set for 7)
 - `analysis/cio.py`: check allocation and verdict rules; remove or reframe advice-shaped output
-- `agents/schemas.py`: docstrings ("seven persona agents")
-- `routers/demo.py`: personas list
-- Frontend: persona rendering (later)
+- `agents/schemas.py`: docstrings (already count-neutral)
+- `routers/demo.py`: personas list, from `PERSONAS` (4.3)
+- Frontend: the removed personas' colour, name and pipeline-node entries deleted (4.3, approved exception to rule 9); the redesign is later
 - Tests and evals: update fixtures
 
 New data requirement: personas should also receive the new earnings and expectations data where it fits their partition (for example Buffett and Ackman get fundamentals and earnings; Cohen gets price reaction history).

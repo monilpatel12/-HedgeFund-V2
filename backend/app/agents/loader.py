@@ -7,10 +7,11 @@ from pathlib import Path
 from typing import Any, Optional
 
 from app.agents.data_slices import persona_input
+from app.core.config import PERSONAS
 
 PERSONAS_DIR = Path(__file__).parent / "personas"
 
-VALID_PERSONAS = {"buffett", "munger", "ackman", "cohen", "dalio", "soros", "druckenmiller"}
+VALID_PERSONAS = frozenset(PERSONAS)
 
 
 class PersonaLoader:

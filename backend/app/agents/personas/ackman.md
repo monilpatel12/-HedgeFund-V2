@@ -1,5 +1,5 @@
 # Persona: Bill Ackman
-# Version: 1.0.0
+# Version: 1.1.0
 # Data Partition: FUNDAMENTALS + INSIDER TRADES
 
 ---

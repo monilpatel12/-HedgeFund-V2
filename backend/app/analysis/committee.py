@@ -8,14 +8,10 @@ The committee aggregates all persona verdicts into a single CommitteeReport by:
 5. Handling WAIT verdicts: if 2+ agents say WAIT, consensus = WAIT.
 
 Regime weights implement the following principles:
-- Macro regime (e.g. crisis, rate shocks): Dalio (1.5) > Soros (1.4) > Druckenmiller (1.3) 
-  > Cohen (1.0) > Ackman (0.9) > Munger (0.8) > Buffett (0.7)
-- Fundamental regime (earnings, value plays): Buffett (1.5) > Munger (1.4)
-  > Ackman (1.2) > Dalio (0.9) > Druckenmiller (0.8) > Cohen (0.8) > Soros (0.7)
-- Momentum regime (trend, breakout): Cohen (1.5) > Dalio (1.2) > Druckenmiller (1.1)
-  > Soros (1.0) > Ackman (1.0) > Munger (0.8) > Buffett (0.7)
-- Chaos regime (geopolitical, war, crisis): Soros (1.6) > Druckenmiller (1.5) > Dalio (1.3)
-  > Cohen (0.9) > Ackman (0.8) > Munger (0.7) > Buffett (0.6)
+- Macro regime (e.g. crisis, rate shocks): Soros (1.4) > Cohen (1.0) > Ackman (0.9) > Buffett (0.7)
+- Fundamental regime (earnings, value plays): Buffett (1.5) > Ackman (1.2) > Cohen (0.8) > Soros (0.7)
+- Momentum regime (trend, breakout): Cohen (1.5) > Soros (1.0) = Ackman (1.0) > Buffett (0.7)
+- Chaos regime (geopolitical, war, crisis): Soros (1.6) > Cohen (0.9) > Ackman (0.8) > Buffett (0.6)
 - Default (mixed signals): all weights equal at 1.0
 """
 
@@ -36,51 +32,37 @@ logger = logging.getLogger(__name__)
 # Regime-based influence weights
 # ---------------------------------------------------------------------------
 
+# One entry per persona in app.core.config.PERSONAS (checked by tests).
 REGIME_WEIGHTS: dict[str, dict[str, float]] = {
     "macro": {
         "buffett": 0.7,
-        "munger": 0.8,
         "ackman": 0.9,
         "cohen": 1.0,
-        "dalio": 1.5,
         "soros": 1.4,
-        "druckenmiller": 1.3,
     },
     "fundamental": {
         "buffett": 1.5,
-        "munger": 1.4,
         "ackman": 1.2,
         "cohen": 0.8,
-        "dalio": 0.9,
         "soros": 0.7,
-        "druckenmiller": 0.8,
     },
     "momentum": {
         "buffett": 0.7,
-        "munger": 0.8,
         "ackman": 1.0,
         "cohen": 1.5,
-        "dalio": 1.2,
         "soros": 1.0,
-        "druckenmiller": 1.1,
     },
     "chaos": {
         "buffett": 0.6,
-        "munger": 0.7,
         "ackman": 0.8,
         "cohen": 0.9,
-        "dalio": 1.3,
         "soros": 1.6,
-        "druckenmiller": 1.5,
     },
     "default": {
         "buffett": 1.0,
-        "munger": 1.0,
         "ackman": 1.0,
         "cohen": 1.0,
-        "dalio": 1.0,
         "soros": 1.0,
-        "druckenmiller": 1.0,
     },
 }
 
@@ -244,7 +226,7 @@ def aggregate_committee(
         vote_counts[v.verdict] = vote_counts.get(v.verdict, 0) + 1
 
     # WAIT takes precedence: if 2+ agents say WAIT, consensus is WAIT
-    # This implements the "macro uncertainty" rule for Soros/Druckenmiller
+    # This implements the "macro uncertainty" rule (only Soros's prompt offers WAIT)
     if vote_counts.get("WAIT", 0) >= 2:
         consensus = "WAIT"
         plurality = "WAIT"

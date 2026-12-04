@@ -1,5 +1,7 @@
 # HedgeFund V2 — Project Understanding Guide
 
+> **Historical snapshot.** This guide describes the system before Phase 4, when it had 7 personas. Since Phase 4.3 the committee has 4 (Buffett, Cohen, Soros, Ackman); see `PROJECT_CONTEXT.md` section 5.4.
+
 > A code-derived guide to what this repository actually does, how it works at runtime, and how to talk about it honestly.
 >
 > Everything below was derived by reading the committed source. Where the code disagrees with the planning documents or with your résumé wording, the code wins and the discrepancy is called out explicitly.

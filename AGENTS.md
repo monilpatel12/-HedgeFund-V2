@@ -22,7 +22,7 @@ Why it exists: (1) the owner uses the stock market daily and wants a tool that i
 
 1. **The code** is the truth for current behavior.
 2. **`PROJECT_CONTEXT.md`** is the truth for product intent, target architecture, scope, and roadmap.
-3. **`docs/archive/.planning/` is STALE. Do not follow it.** It was written in March 2026 and describes a different stack and scope (Next.js, Anthropic Claude, Polygon, 5 personas). The real stack is Vite + React, a free model chain on NVIDIA and Google (see `PROJECT_CONTEXT.md` section 12.6), yfinance, 7 personas (moving to 4). Treat `docs/archive/.planning/` as history only.
+3. **`docs/archive/.planning/` is STALE. Do not follow it.** It was written in March 2026 and describes a different stack and scope (Next.js, Anthropic Claude, Polygon, 5 personas). The real stack is Vite + React, a free model chain on NVIDIA and Google (see `PROJECT_CONTEXT.md` section 12.6), yfinance, 4 personas (Buffett, Cohen, Soros, Ackman). Treat `docs/archive/.planning/` as history only.
 
 4. `docs/HEDGEFUND_AI_PROJECT_GUIDE.md` is a code-derived snapshot of how the app worked before the upgrade. Useful background, but it will go stale, and its comments about the owner's résumé are not instructions for you.
 
@@ -165,7 +165,7 @@ See the roadmap in `PROJECT_CONTEXT.md` section 13 (18 phases). Current phase: *
 Each task you receive is one small step of a phase. Follow its scope exactly, run the tests, update the docs if you changed behavior, and finish with a short summary of what changed and anything you noticed but did not touch.
 
 Decisions already made:
-- Personas are cut from 7 to **4: Buffett, Cohen, Soros, Ackman**. The other three are removed.
+- Personas are cut from 7 to **4: Buffett, Cohen, Soros, Ackman**. The other three are removed (done in Phase 4.3). The set is defined once, as `PERSONAS` in `app/core/config.py`.
 - Data delay warnings: show a delay notice on TSX data when it is delayed; show nothing for US data unless it is actually degraded; warn on both if both are. Driven by measured timestamps (see `PROJECT_CONTEXT.md` section 9.6).
 - Finnhub and Marketaux are **candidates, not implemented and not required**. Only yfinance is active today. Provider choice comes from the Phase 7 spike.
 - Frontend framework (Vite vs Next.js) is undecided and deferred to Phase 17. Do not migrate it.

@@ -24,7 +24,7 @@ from app.agents.schemas import AgentVerdict
 class AgentState(TypedDict):
     """State passed through the persona graph.
 
-    persona_name: One of {"buffett", "munger", "ackman", "cohen", "dalio", "soros", "druckenmiller"}.
+    persona_name: One of app.core.config.PERSONAS (buffett, cohen, soros, ackman).
     data_context: Full financial data dict; render_persona keeps only the persona's data slice.
     provider: LLM provider - "deepseek" or "openrouter".
     model: Model string to use for the LLM call.

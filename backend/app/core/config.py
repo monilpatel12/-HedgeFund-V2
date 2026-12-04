@@ -24,6 +24,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 ProviderType = Literal["deepseek", "openrouter", "nvidia", "google"]
 LLMRole = Literal["persona", "extractor", "explainer", "summarizer"]
 
+# The persona committee, in display order. The one source for the persona set: fan-out, the
+# prompt loader, the demo router and the tests read it from here. Each persona also needs a
+# prompt file (agents/personas/<name>.md), a data slice (agents/data_slices.py) and regime
+# weights (analysis/committee.py); tests check that those match this list.
+PERSONAS: tuple[str, ...] = ("buffett", "cohen", "soros", "ackman")
+
 
 def _parse_model_ref(entry: str) -> tuple[str, str]:
     """Parse "provider:model" into (provider, model).
@@ -94,8 +100,8 @@ class Settings(BaseSettings):
     # --- Persona fan-in (app/tasks/analyse_opportunity.py) ---
     # How long after fan-out the committee waits for persona verdicts before deciding on what it has.
     persona_fanin_timeout_seconds: float = Field(default=600.0, gt=0)
-    # Fewest verdicts the committee runs on. None: a majority of the configured personas.
-    persona_min_quorum: int | None = Field(default=None, ge=1)
+    # Fewest verdicts the committee runs on (3 of the 4 personas); capped at the persona count.
+    persona_min_quorum: int = Field(default=3, ge=1)
 
     # --- Committee analysis ---
     agent_variance_threshold: float = 8.0

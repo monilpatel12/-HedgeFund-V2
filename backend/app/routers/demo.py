@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import PERSONAS as CONFIGURED_PERSONAS
 from app.core.redis_client import async_client
 from app.db.deps import get_session
 from app.db.models import AgentVerdictRecord, CIODecisionRecord, DetectedSignal
@@ -36,14 +37,13 @@ DEMO_TICKERS = [
     {"ticker": "SMCI", "name": "Super Micro", "thesis": "AI server demand outpacing supply"},
 ]
 
-PERSONAS = ["buffett", "munger", "ackman", "cohen", "dalio"]
+PERSONAS = list(CONFIGURED_PERSONAS)
 
 PERSONA_STYLES = {
     "buffett": {"bias": "fundamental", "caution": 0.7},
-    "munger": {"bias": "quality", "caution": 0.8},
     "ackman": {"bias": "activist", "caution": 0.4},
     "cohen": {"bias": "momentum", "caution": 0.3},
-    "dalio": {"bias": "macro", "caution": 0.6},
+    "soros": {"bias": "macro", "caution": 0.6},
 }
 
 SIGNAL_TYPES = [
@@ -63,18 +63,16 @@ def _gen_verdict(persona: str, ticker: str, thesis: str) -> dict:
 
     rationales = {
         "buffett": f"Strong cash flow generation and competitive moat. {thesis}.",
-        "munger": f"Quality business with durable advantages. Inversion says: what could kill this? Not much.",
         "ackman": f"Concentrated bet opportunity. Activist catalyst: {thesis}.",
         "cohen": f"Momentum signals confirm institutional accumulation. Flow data supports near-term upside.",
-        "dalio": f"Macro regime favourable. {thesis}. Risk parity allocation warranted.",
+        "soros": f"Market narrative and macro backdrop are reinforcing each other. {thesis}.",
     }
 
     risks = {
         "buffett": ["Valuation stretched vs historical P/E", "Cyclical revenue exposure"],
-        "munger": ["Management incentive misalignment", "Regulatory overhang"],
         "ackman": ["Concentrated position risk", "Catalyst timing uncertainty"],
         "cohen": ["Momentum reversal risk", "Short-term crowded trade"],
-        "dalio": ["Macro regime shift", "Correlation risk in risk-off scenario"],
+        "soros": ["Narrative reversal", "Macro regime shift"],
     }
 
     return {

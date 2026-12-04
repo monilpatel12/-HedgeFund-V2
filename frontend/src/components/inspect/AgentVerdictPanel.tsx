@@ -9,10 +9,8 @@ import type { AgentScore } from '@/types/pipeline'
 
 const PERSONA_COLORS: Record<string, { bg: string; text: string; border: string }> = {
   buffett: { bg: 'bg-amber-500', text: 'text-amber-500', border: 'border-amber-800' },
-  munger:  { bg: 'bg-violet-500', text: 'text-violet-500', border: 'border-violet-800' },
   ackman:  { bg: 'bg-cyan-500', text: 'text-cyan-500', border: 'border-cyan-800' },
   cohen:   { bg: 'bg-pink-500', text: 'text-pink-500', border: 'border-pink-800' },
-  dalio:   { bg: 'bg-sky-500', text: 'text-sky-500', border: 'border-sky-800' },
 }
 
 function getPersonaColor(persona: string) {

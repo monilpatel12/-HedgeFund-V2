@@ -64,10 +64,6 @@ REACH: dict[str, set[str]] = {
     "cohen": {"price_action", "news", "insider_trades"} | IDENTITY,
     "soros": {"macro_indicators", "price_action"} | IDENTITY,
     "ackman": {"fundamentals", "news", "insider_trades"} | IDENTITY,
-    # TODO 4.3: removed with the persona.
-    "munger": {"fundamentals", "news"} | IDENTITY,
-    "dalio": {"price_action", "news"} | IDENTITY,
-    "druckenmiller": {"news", "price_action", "macro_indicators", "insider_trades"} | IDENTITY,
 }
 NEWS_PERSONAS = sorted(p for p, keys in REACH.items() if "news" in keys)
 NO_NEWS_PERSONAS = sorted(p for p, keys in REACH.items() if "news" not in keys)
@@ -301,7 +297,7 @@ def test_no_news_reaches_personas_without_news_access(prompts, persona: str) -> 
 def test_insider_names_reach_only_insider_personas(prompts) -> None:
     reached = sorted(p for p, call in prompts.items() if INSIDER_NAME in call["system"])
 
-    assert reached == ["ackman", "cohen", "druckenmiller"]
+    assert reached == ["ackman", "cohen"]
 
 
 @pytest.mark.parametrize("persona", sorted(REACH))

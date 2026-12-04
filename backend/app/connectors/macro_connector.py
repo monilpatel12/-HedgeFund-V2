@@ -4,7 +4,7 @@ Provides VIX, treasury yields, yield curve spread, S&P 500 daily change,
 USD index (DXY), and crude oil prices. Results are cached in Redis to avoid
 rate limiting and ensure all agent calls read from the same snapshot.
 
-Designed for the Soros and Druckenmiller personas who need macro context
+Designed for the Soros persona, which needs macro context
 to assess regime stability, fear levels, and chaos conditions.
 """
 

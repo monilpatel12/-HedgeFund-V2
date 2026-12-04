@@ -127,7 +127,7 @@ def make_cio_decision(report: CommitteeReport) -> CIODecision:
     consensus = report.consensus
     
     # WAIT takes precedence: if committee consensus is WAIT, CIO verdict is WAIT
-    # This happens when 2+ macro-focused agents (Soros/Druckenmiller) say timing is unclear
+    # This happens when 2+ agents say timing is unclear (only Soros's prompt offers WAIT)
     if consensus == "WAIT":
         final_verdict = "WAIT"
         # Override allocation to 0 for WAIT — no position until timing clarifies

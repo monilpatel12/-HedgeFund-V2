@@ -158,7 +158,7 @@ def test_deadline_after_a_full_committee_does_nothing(pipeline: Pipeline) -> Non
 
 def test_one_persona_times_out_gives_a_partial_result(pipeline: Pipeline) -> None:
     pipeline.fan_out(_opportunity())
-    arrived = [p for p in ao.AGENTS if p != "druckenmiller"]
+    arrived = [p for p in ao.AGENTS if p != "ackman"]
 
     pipeline.deliver(*arrived)
     assert pipeline.committee_calls == []  # still waiting for the last persona
@@ -168,11 +168,11 @@ def test_one_persona_times_out_gives_a_partial_result(pipeline: Pipeline) -> Non
 
     [cio] = pipeline.cio_records()
     assert cio.is_partial is True
-    assert json.loads(cio.missing_personas) == ["druckenmiller"]
+    assert json.loads(cio.missing_personas) == ["ackman"]
     assert pipeline.runs[OPP_ID]["status"] == "partial"
-    assert pipeline.runs[OPP_ID]["missing"] == ["druckenmiller"]
+    assert pipeline.runs[OPP_ID]["missing"] == ["ackman"]
     decision = dict(pipeline.events)["DECISION_MADE"]
-    assert (decision["partial"], decision["missing_personas"]) == (True, ["druckenmiller"])
+    assert (decision["partial"], decision["missing_personas"]) == (True, ["ackman"])
 
 
 def test_a_late_verdict_does_not_start_a_second_committee(pipeline: Pipeline) -> None:
@@ -192,7 +192,7 @@ def test_a_late_verdict_does_not_start_a_second_committee(pipeline: Pipeline) ->
 
 def test_too_few_verdicts_mark_the_run_failed(pipeline: Pipeline) -> None:
     pipeline.fan_out(_opportunity())
-    pipeline.deliver("buffett", "munger", "ackman")
+    pipeline.deliver("buffett", "ackman")
 
     pipeline.fire_deadline()
     pipeline.run_pending_committees()
@@ -200,9 +200,9 @@ def test_too_few_verdicts_mark_the_run_failed(pipeline: Pipeline) -> None:
     assert pipeline.cio_records() == []
     run = pipeline.runs[OPP_ID]
     assert run["status"] == "failed"
-    assert run["missing"] == ["cohen", "dalio", "soros", "druckenmiller"]
-    assert "Only 3 of 7 persona verdicts" in run["reason"]
-    assert "quorum is 4" in run["reason"]
+    assert run["missing"] == ["cohen", "soros"]
+    assert "Only 2 of 4 persona verdicts" in run["reason"]
+    assert "quorum is 3" in run["reason"]
     assert pipeline.event_names()[-1] == "ANALYSIS_FAILED"
     assert pipeline.redis.exists(f"verdicts:{OPP_ID}", f"opportunity:{OPP_ID}") == 0
 
@@ -214,14 +214,14 @@ def test_no_verdicts_at_all_fail_without_hanging(pipeline: Pipeline) -> None:
     pipeline.run_pending_committees()
 
     assert pipeline.runs[OPP_ID]["status"] == "failed"
-    assert "Only 0 of 7" in pipeline.runs[OPP_ID]["reason"]
+    assert "Only 0 of 4" in pipeline.runs[OPP_ID]["reason"]
 
 
 def test_quorum_comes_from_persona_min_quorum(pipeline: Pipeline, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PERSONA_MIN_QUORUM", "2")
     get_settings.cache_clear()
     pipeline.fan_out(_opportunity())
-    pipeline.deliver("buffett", "munger")
+    pipeline.deliver("buffett", "soros")
 
     pipeline.fire_deadline()
     pipeline.run_pending_committees()
@@ -299,8 +299,8 @@ def test_idempotency_key_is_ticker_market_day_and_sorted_signal_types() -> None:
     assert ao.idempotency_key(opportunity) == "NVDA:2026-12-04:price_breakout+volume_spike"
 
 
-def test_default_quorum_is_a_majority_of_the_personas() -> None:
-    assert ao.min_quorum() == ao.AGENT_COUNT // 2 + 1 == 4
+def test_default_quorum_is_three_of_the_four_personas() -> None:
+    assert (ao.min_quorum(), ao.AGENT_COUNT) == (3, 4)
 
 
 def test_quorum_never_exceeds_the_persona_count(monkeypatch: pytest.MonkeyPatch) -> None:

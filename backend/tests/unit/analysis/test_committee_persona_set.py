@@ -1,16 +1,20 @@
-"""Every assertion that depends on the current set of 7 personas.
-
-Phase 4 cuts the committee to 4 personas (Buffett, Cohen, Soros, Ackman). Expect this file,
-and only this file, to need rewriting then.
+"""Every assertion that depends on the current set of personas (Phase 4: Buffett, Cohen, Soros,
+Ackman). Committee behaviour is recorded as it is; prompt 4.4 fixes the math (see # NOTE: lines).
 """
+
+from pathlib import Path
 
 import pytest
 
 from app.agents.data_slices import IDENTITY_KEYS, PERSONA_SLICES
+from app.agents.loader import PERSONAS_DIR, VALID_PERSONAS, PersonaLoader
 from app.analysis.committee import REGIME_WEIGHTS, aggregate_committee
+from app.core.config import PERSONAS as CONFIGURED_PERSONAS
+from app.routers import demo
+from app.tasks import analyse_opportunity as ao
 from tests.factories import OPPORTUNITY_ID, make_asymmetric_result, make_verdict
 
-PERSONAS = {"buffett", "munger", "ackman", "cohen", "dalio", "soros", "druckenmiller"}
+PERSONAS = {"buffett", "cohen", "soros", "ackman"}
 
 # Data keys in each persona's slice, besides ticker and detected_at (app/agents/data_slices.py).
 EXPECTED_DATA_ACCESS = {
@@ -18,29 +22,13 @@ EXPECTED_DATA_ACCESS = {
     "cohen": {"price_action", "news", "insider_trades"},
     "soros": {"macro_indicators", "price_action"},
     "ackman": {"fundamentals", "news", "insider_trades"},
-    # TODO 4.3: removed with the persona.
-    "munger": {"fundamentals", "news"},
-    "dalio": {"price_action", "news"},
-    "druckenmiller": {"news", "price_action", "macro_indicators", "insider_trades"},
 }
 
 EXPECTED_REGIME_WEIGHTS = {
-    "macro": {
-        "buffett": 0.7, "munger": 0.8, "ackman": 0.9, "cohen": 1.0,
-        "dalio": 1.5, "soros": 1.4, "druckenmiller": 1.3,
-    },
-    "fundamental": {
-        "buffett": 1.5, "munger": 1.4, "ackman": 1.2, "cohen": 0.8,
-        "dalio": 0.9, "soros": 0.7, "druckenmiller": 0.8,
-    },
-    "momentum": {
-        "buffett": 0.7, "munger": 0.8, "ackman": 1.0, "cohen": 1.5,
-        "dalio": 1.2, "soros": 1.0, "druckenmiller": 1.1,
-    },
-    "chaos": {
-        "buffett": 0.6, "munger": 0.7, "ackman": 0.8, "cohen": 0.9,
-        "dalio": 1.3, "soros": 1.6, "druckenmiller": 1.5,
-    },
+    "macro": {"buffett": 0.7, "ackman": 0.9, "cohen": 1.0, "soros": 1.4},
+    "fundamental": {"buffett": 1.5, "ackman": 1.2, "cohen": 0.8, "soros": 0.7},
+    "momentum": {"buffett": 0.7, "ackman": 1.0, "cohen": 1.5, "soros": 1.0},
+    "chaos": {"buffett": 0.6, "ackman": 0.8, "cohen": 0.9, "soros": 1.6},
     "default": dict.fromkeys(PERSONAS, 1.0),
 }
 
@@ -53,17 +41,49 @@ def committee(*votes: tuple[str, str], opportunity: dict | None = None):
 # --- The persona set ---
 
 
-def test_data_slices_know_exactly_the_seven_personas() -> None:
+def test_the_configured_personas_are_exactly_buffett_cohen_soros_ackman() -> None:
+    assert CONFIGURED_PERSONAS == ("buffett", "cohen", "soros", "ackman")
+
+
+def test_fan_out_loader_and_demo_use_the_configured_personas() -> None:
+    assert list(CONFIGURED_PERSONAS) == ao.AGENTS
+    assert ao.AGENT_COUNT == 4
+    assert set(VALID_PERSONAS) == PERSONAS
+    assert list(CONFIGURED_PERSONAS) == demo.PERSONAS
+    assert set(demo.PERSONA_STYLES) == PERSONAS
+
+
+def test_there_is_one_prompt_file_per_persona_and_no_other() -> None:
+    assert {path.stem for path in Path(PERSONAS_DIR).glob("*.md")} == PERSONAS
+    assert PersonaLoader().list_personas() == sorted(PERSONAS)
+
+
+@pytest.mark.parametrize("persona", sorted(PERSONAS))
+def test_each_prompt_has_a_bumped_version_header(persona: str) -> None:
+    assert PersonaLoader().load_persona(persona).splitlines()[1] == "# Version: 1.1.0"
+
+
+def test_data_slices_cover_exactly_the_personas() -> None:
     assert set(PERSONA_SLICES) == PERSONAS
 
 
 @pytest.mark.parametrize("regime", sorted(REGIME_WEIGHTS))
-def test_every_regime_weights_exactly_the_seven_personas(regime: str) -> None:
+def test_every_regime_weights_exactly_the_personas(regime: str) -> None:
     assert set(REGIME_WEIGHTS[regime]) == PERSONAS
 
 
 def test_regimes() -> None:
     assert set(REGIME_WEIGHTS) == {"macro", "fundamental", "momentum", "chaos", "default"}
+
+
+def test_default_quorum_is_three_of_four(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PERSONA_MIN_QUORUM", raising=False)
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+
+    assert get_settings().persona_min_quorum == 3
+    assert ao.min_quorum() == 3
 
 
 # --- Data slices ---
@@ -90,75 +110,41 @@ def test_fundamental_regime_hand_calculation() -> None:
     assert report.weighted_conviction == 70.9091
 
 
-# --- Consensus needs 4 votes (a majority of 7) ---
+# --- Consensus with 4 personas (threshold is still a fixed 4 votes) ---
 
 
 @pytest.mark.parametrize("side", ["BUY", "HOLD", "PASS"])
-def test_four_of_seven_is_consensus(side: str) -> None:
-    other = "PASS" if side != "PASS" else "BUY"
-    report = committee(
-        ("buffett", side), ("munger", side), ("ackman", side), ("cohen", side),
-        ("dalio", other), ("soros", other), ("druckenmiller", other),
-    )
+def test_unanimous_four_is_consensus(side: str) -> None:
+    report = committee(*[(p, side) for p in sorted(PERSONAS)])
 
     assert report.consensus == side
-    assert report.dissent_agents == ["dalio", "soros", "druckenmiller"]
-
-
-def test_unanimous_buy_has_no_dissent() -> None:
-    report = committee(*[(p, "BUY") for p in sorted(PERSONAS)])
-
-    assert report.consensus == "BUY"
     assert report.dissent_agents == []
 
 
-def test_one_wait_does_not_block_a_buy_consensus() -> None:
-    report = committee(
-        ("buffett", "BUY"), ("munger", "BUY"), ("ackman", "BUY"), ("cohen", "BUY"),
-        ("dalio", "PASS"), ("soros", "WAIT"), ("druckenmiller", "PASS"),
-    )
-
-    assert report.consensus == "BUY"
-    assert report.dissent_agents == ["dalio", "soros", "druckenmiller"]
-
-
-def test_three_of_seven_is_split() -> None:
-    report = committee(
-        ("buffett", "BUY"), ("munger", "BUY"), ("ackman", "BUY"),
-        ("cohen", "PASS"), ("dalio", "PASS"), ("soros", "PASS"), ("druckenmiller", "HOLD"),
-    )
-
-    assert report.consensus == "SPLIT"
-    # In a split, dissent is everyone outside the two largest sides.
-    assert report.dissent_agents == ["druckenmiller"]
-
-
-def test_split_dissent_tie_for_second_place_goes_to_dict_order() -> None:
-    # NOTE: HOLD and PASS both have 2 votes; the tie for "top two" is broken by the order of the
-    # vote_counts dict (BUY, HOLD, PASS, WAIT), so PASS voters are reported as dissent and HOLD
-    # voters are not (app/analysis/committee.py:266).
-    report = committee(
-        ("buffett", "BUY"), ("munger", "BUY"), ("ackman", "BUY"),
-        ("cohen", "PASS"), ("dalio", "PASS"), ("soros", "HOLD"), ("druckenmiller", "HOLD"),
-    )
-
-    assert report.consensus == "SPLIT"
-    assert report.dissent_agents == ["cohen", "dalio"]
-
-
-def test_split_with_one_wait_reports_it_as_dissent() -> None:
-    report = committee(
-        ("buffett", "BUY"), ("munger", "BUY"), ("ackman", "BUY"),
-        ("cohen", "PASS"), ("dalio", "PASS"), ("soros", "WAIT"), ("druckenmiller", "HOLD"),
-    )
-
-    assert report.consensus == "SPLIT"
-    assert report.dissent_agents == ["soros", "druckenmiller"]
-
-
-def test_threshold_is_four_votes_not_a_majority_of_whoever_voted() -> None:
-    # NOTE: the threshold is a fixed 4, not a share of the verdicts received. With only 4
-    # verdicts (one persona failed, or the Phase 4 committee of 4) consensus needs unanimity.
+def test_three_of_four_is_split() -> None:
+    # NOTE: the threshold is a fixed 4 votes, not a majority of the verdicts received, so with
+    # 4 personas only unanimity is consensus. Prompt 4.4 changes this.
     report = committee(("buffett", "BUY"), ("cohen", "BUY"), ("soros", "BUY"), ("ackman", "PASS"))
 
     assert report.consensus == "SPLIT"
+    # In a split, dissent is everyone outside the two largest sides.
+    assert report.dissent_agents == []
+
+
+def test_split_dissent_tie_for_second_place_goes_to_dict_order() -> None:
+    # NOTE: HOLD, PASS and WAIT tie on 1 vote each; the tie for "top two" is broken by the order of
+    # the vote_counts dict (BUY, HOLD, PASS, WAIT), so PASS and WAIT voters are dissent and the HOLD
+    # voter is not.
+    report = committee(("buffett", "BUY"), ("cohen", "HOLD"), ("soros", "WAIT"), ("ackman", "PASS"))
+
+    assert report.consensus == "SPLIT"
+    assert report.dissent_agents == ["soros", "ackman"]
+
+
+def test_one_wait_is_not_a_wait_consensus() -> None:
+    # NOTE: WAIT consensus needs 2 or more WAIT votes, but only Soros's prompt offers WAIT, so with
+    # these 4 personas the WAIT rule cannot fire. Prompt 4.4 revisits it.
+    report = committee(("buffett", "PASS"), ("cohen", "PASS"), ("soros", "WAIT"), ("ackman", "PASS"))
+
+    assert report.consensus == "SPLIT"
+    assert report.dissent_agents == []

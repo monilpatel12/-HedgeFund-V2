@@ -34,7 +34,7 @@ from typing import Any
 from app.agents.graph import PERSONA_GRAPH
 from app.agents.schemas import AgentVerdict
 from app.connectors.macro_connector import MacroConnector
-from app.core.config import get_settings
+from app.core.config import PERSONAS, get_settings
 from app.core.redis_client import sync_client
 from app.events.publisher import publish_event
 from app.llm.exceptions import AllModelsUnavailableError
@@ -45,7 +45,7 @@ logger = logging.getLogger(__name__)
 
 _BLPOP_TIMEOUT_SECONDS = 30
 
-AGENTS = ["buffett", "munger", "ackman", "cohen", "dalio", "soros", "druckenmiller"]
+AGENTS = list(PERSONAS)
 AGENT_COUNT = len(AGENTS)
 VERDICT_TTL = 86400  # 24 hours
 # An idempotency key holds for longer than one trading day; the next day has a different key anyway.
@@ -164,9 +164,8 @@ def _run_graph_sync(
 
 
 def min_quorum() -> int:
-    """Fewest verdicts the committee runs on: PERSONA_MIN_QUORUM, or a majority of AGENTS."""
-    configured = get_settings().persona_min_quorum
-    return min(configured or AGENT_COUNT // 2 + 1, AGENT_COUNT)
+    """Fewest verdicts the committee runs on: PERSONA_MIN_QUORUM (default 3), at most AGENT_COUNT."""
+    return min(get_settings().persona_min_quorum, AGENT_COUNT)
 
 
 def _signal_types(opportunity: dict) -> list[str]:
@@ -267,7 +266,7 @@ def run_persona_agent(
 
     Publishes AGENT_STARTED before invoking the graph and AGENT_COMPLETE after
     persisting the result. When the atomic HINCRBY counter reaches AGENT_COUNT
-    (7), this task dispatches run_committee.
+    (4), this task dispatches run_committee.
 
     Args:
         opportunity_id: Compound key ``ticker:detected_at``.
@@ -472,7 +471,7 @@ def _restructure_for_partitioner(opportunity: dict) -> dict:
     # ------------------------------------------------------------------
     # Macro indicators — fetched from Redis cache (populated by ingest_macro task)
     # Provides VIX, treasury yields, yield curve, S&P 500 change, DXY, crude oil
-    # Critical data for Soros and Druckenmiller personas
+    # Critical data for the Soros persona
     # ------------------------------------------------------------------
     r = sync_client()
     try:
@@ -530,8 +529,8 @@ def fan_out(self, opportunity: dict) -> None:
     """Dispatch one run_persona_agent task per persona in parallel.
 
     Builds the compound opportunity_id from ticker and detected_at, then
-    dispatches AGENT_COUNT (7) tasks — one for each persona in AGENTS:
-    buffett, munger, ackman, cohen, dalio, soros, druckenmiller.
+    dispatches AGENT_COUNT (4) tasks — one for each persona in AGENTS:
+    buffett, cohen, soros, ackman.
 
     Args:
         opportunity: Opportunity dict enqueued by Phase 2 scanner.

@@ -38,6 +38,7 @@ MACRO_INDICATORS = "macro_indicators"
 # Identity of the opportunity: every persona needs to know which company and when.
 IDENTITY_KEYS: frozenset[str] = frozenset({"ticker", "detected_at"})
 
+# Keyed by persona id; must cover exactly app.core.config.PERSONAS (checked by tests).
 PERSONA_SLICES: dict[str, frozenset[str]] = {
     # Fundamentals, valuation, balance sheet. No news, no price data, no signals.
     "buffett": IDENTITY_KEYS | {FUNDAMENTALS},
@@ -48,10 +49,6 @@ PERSONA_SLICES: dict[str, frozenset[str]] = {
     "soros": IDENTITY_KEYS | {MACRO_INDICATORS, PRICE_ACTION},
     # Fundamentals and valuation, news catalysts, insider trades.
     "ackman": IDENTITY_KEYS | {FUNDAMENTALS, NEWS, INSIDER_TRADES},
-    # TODO 4.3: temporary slices for the three personas being removed (their pre-4.2 access).
-    "munger": IDENTITY_KEYS | {FUNDAMENTALS, NEWS},
-    "dalio": IDENTITY_KEYS | {PRICE_ACTION, NEWS},
-    "druckenmiller": IDENTITY_KEYS | {NEWS, PRICE_ACTION, MACRO_INDICATORS, INSIDER_TRADES},
 }
 
 
