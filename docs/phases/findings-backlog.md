@@ -18,7 +18,7 @@ Suggested location: `docs/phases/findings-backlog.md`
 - [DONE] `llm_call_with_persona` is unused. Delete it.
 - [DONE] The provider's 8,000 tokens-per-minute limit is below a persona-sized request, so the limiter always skipped its two chain models. Groq removed.
 
-## Phase 3b: Pipeline reliability and config hardening
+## Phase 3b: Pipeline reliability and config hardening [DONE]
 - [DONE] Fan-in has no timeout or partial result; no idempotency for duplicate opportunities. (Fan-in deadline with quorum, partial results recorded; idempotency key in Redis and `opportunity_runs`.)
 - [DONE] Ten Redis clients still use plain `from_url` without explicit timeouts (graph.py:55, scan_market.py:41, ingest_macro.py:31, analyse_opportunity.py x4, routers/pipeline.py, events.py, demo.py). Use the shared helper.
 - [DONE] Most dependencies in requirements.txt are unpinned. Pin or lock them.
@@ -30,7 +30,14 @@ Suggested location: `docs/phases/findings-backlog.md`
 - [DONE] Config: REDIS_URL should be a SecretStr; validate signal weights (non-negative); parse SECTOR_MAP at startup and require an object; treat a whitespace-only API key as unset.
 - [DONE] `date.today()` depends on the machine timezone (`tasks/backfill_history.py:62`, `tasks/ingest_price.py:26`). Now MARKET_TIMEZONE.
 
+## Carried over from the Phase 3b roadmap (not in prompts 3b.1 to 3b.5; assign when planning Phase 4)
+- Safer queue consumer: `consume_queue` is a never-ending Celery task that holds one worker slot forever. Run it as its own process or service.
+- `/health` only says the process is up. Add readiness (database, Redis, migrations at head).
+- Retry and error events: only `ANALYSIS_FAILED` was added. Publish persona failures and retries too.
+- Split `tasks/analyse_opportunity.py` (now about 830 lines) into focused modules; keep the Celery tasks thin.
+
 ## Phase 4: Four personas and committee logic
+- Found in the first end-to-end run (3b.5): 7 personas fan out against `LLM_MAX_CONCURRENCY=4`. A persona that waits more than `LLM_LIMITER_MAX_WAIT_SECONDS` (60 s) for a concurrency slot raises `AllModelsUnavailableError` (`concurrency_timeout`) and spends one of its 3 Celery retries (2 of 7 did). Under load this can exhaust retries and give partial results. Four personas reduce it; also consider queueing persona tasks per role instead of failing on the slot wait.
 - First, a diagnostic: `partition_for_persona` filters nothing on real snapshots and is reportedly not called in production. Trace where persona data is actually partitioned and prove with a test that, for example, Buffett's prompt contains no news.
 - Partitioner uses a denylist, so unknown keys (including `composite_score`) reach every persona. Switch to an allowlist.
 - Consensus needs a fixed 4 votes; with 4 personas only unanimity counts. Use a majority of the verdicts received.
@@ -58,9 +65,17 @@ Suggested location: `docs/phases/findings-backlog.md`
 - Scorer averages instead of adding, so a weak second signal can lower the score.
 
 ## Phase 12: Ticker Brief
+- Partial committee results are stored (`cio_decisions.is_partial`, `missing_personas`) and sent in `DECISION_MADE`, but `/api/v1/opportunities` does not return them yet; failed runs (`opportunity_runs`) are not exposed at all.
 - CIO `suggested_allocation_pct` and INVEST are advice-shaped, and allocation ignores a PASS verdict (`cio.py:52-66`). Remove or reframe.
 
+## Phase 14: Evals and model routing
+- First end-to-end run (3b.5): the primary `nvidia:moonshotai/kimi-k3.1-pro` failed 3 times in a row (transient) and was then rate limited within two minutes; 6 of 7 personas were served by the fallback `nemotron-3.5-super-vl-120b-a12b`. Measure primary reliability and latency before keeping it first in the chain.
+- `GET /api/v1/llm/status` shows the stored per-model `status` (for example `cooldown`) after its `until` has passed, because `routers/llm.py` does not compare `until` with the current time. Routing and `mode` do compare it, so only the display is stale. Report `ok` (or an `expired` flag) once `until` is past.
+
 ## Cleanup (any quiet moment)
+- No `.dockerignore` in `backend/`: the build context was about 475 MB (likely `backend/.venv`), and `COPY . .` puts it in every image.
+- The Celery worker runs as root (Celery's security warning at startup); `celery_beat` does not stop within compose's 10 s and is killed (exit 137).
+- Log lines use an em dash, which a Windows `cmd` console shows as mojibake when reading `docker compose logs`.
 - Unused imports: agents/partitioner.py, routers/pipeline.py (3), tasks/ingest_news.py (2); f-strings without placeholders in routers/demo.py.
 - 8 mypy errors in app/ (yfinance_connector.py, fmp.py, pipeline.py, demo.py, wrapper.py).
 - Deprecated pydantic `json_encoders` in `schemas/financial.py:23`.

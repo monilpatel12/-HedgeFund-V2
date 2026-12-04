@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any, get_args
@@ -774,6 +775,19 @@ async def test_parsed_call_forces_the_persona_name(fake_openai, api_keys, redis_
     fake_openai.response = _response(content=make_verdict(persona="soros").model_dump_json())
 
     assert (await _parsed(redis_async)).persona == "buffett"
+
+
+async def test_parsed_call_logs_which_model_served_the_persona(
+    fake_openai, api_keys, redis_async, stub_persona, caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake_openai.response = _response(content=make_verdict("BUY", 70).model_dump_json())
+
+    with caplog.at_level(logging.INFO, logger=wrapper.__name__):
+        await _parsed(redis_async)
+
+    served = [r.getMessage() for r in caplog.records if "served by" in r.getMessage()]
+    assert served == [f"[AGENT ROUTING] persona=buffett served by nvidia:{KIMI} attempts=1 tokens=1000/500"]
+    assert "prompt for buffett" not in caplog.text
 
 
 async def test_parsed_call_strips_a_json_fence(fake_openai, api_keys, redis_async, stub_persona) -> None:

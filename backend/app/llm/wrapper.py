@@ -287,6 +287,18 @@ async def llm_call_with_persona_parsed(
         daily_limit_usd=daily_limit_usd,
     )
 
+    # One line per persona naming the model that served it; the persona calls run in parallel, so
+    # the per-call lines cannot be matched to a persona by order.
+    logger.info(
+        "[AGENT ROUTING] persona=%s served by %s:%s attempts=%d tokens=%d/%d",
+        persona_name,
+        result["provider"],
+        result["model"],
+        len(result["attempts"]),
+        result["input_tokens"],
+        result["output_tokens"],
+    )
+
     raw_content = result["content"]
     try:
         return _parse_verdict(raw_content, persona_name)

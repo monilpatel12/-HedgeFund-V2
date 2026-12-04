@@ -160,7 +160,7 @@ Environment variables currently used: `AGENT_PROVIDER`, `AGENT_MODEL`, `DEEPSEEK
 
 ## 9. Where we are
 
-See the roadmap in `PROJECT_CONTEXT.md` section 13 (18 phases). Current phase: **Phase 1 (repo hygiene and configuration)**. Work one phase at a time, on its own git branch, in order. Do not start work from a later phase. Frontend redesign is Phase 17.
+See the roadmap in `PROJECT_CONTEXT.md` section 13 (18 phases). Current phase: **Phase 4 (four personas)**. Work one phase at a time, on its own git branch, in order. Do not start work from a later phase. Frontend redesign is Phase 17.
 
 Each task you receive is one small step of a phase. Follow its scope exactly, run the tests, update the docs if you changed behavior, and finish with a short summary of what changed and anything you noticed but did not touch.
 
