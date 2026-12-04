@@ -102,6 +102,20 @@ async def test_status_reports_state_usage_and_spend(redis_async) -> None:
     assert body["spend"] == {"today_usd": 0.25, "daily_cap_usd": 1.0, "month_usd": 0.25, "monthly_cap_usd": 18.0}
 
 
+async def test_an_expired_cooldown_shows_as_available(redis_async) -> None:
+    now = time.time()
+    await gateway.mark_cooldown(redis_async, *PRIMARY, 120, LLMErrorKind.TRANSIENT, now=now - 300, breaker=True)
+    await gateway.record_failure(redis_async, *PRIMARY, LLMErrorKind.TRANSIENT, now=now - 300)
+
+    body = (await _get()).json()
+
+    primary = body["chain"][0]
+    assert (primary["status"], primary["until"]) == ("ok", None)
+    assert primary["consecutive_failures"] == 0  # the old error is outside the window
+    assert primary["last_error_kind"] == "transient"
+    assert body["mode"] == "normal"
+
+
 async def test_status_contains_no_secrets(redis_async) -> None:
     await gateway.mark_unavailable(redis_async, *PRIMARY, 60, LLMErrorKind.AUTH)
 

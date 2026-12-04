@@ -69,11 +69,11 @@ Suggested location: `docs/phases/findings-backlog.md`
 - CIO `suggested_allocation_pct` and INVEST are advice-shaped, and allocation ignores a PASS verdict (`cio.py:52-66`). Remove or reframe.
 
 ## Phase 14: Evals and model routing
-- First end-to-end run (3b.5): the primary `nvidia:moonshotai/kimi-k3.1-pro` failed 3 times in a row (transient) and was then rate limited within two minutes; 6 of 7 personas were served by the fallback `nemotron-3.5-super-vl-120b-a12b`. Measure primary reliability and latency before keeping it first in the chain.
-- `GET /api/v1/llm/status` shows the stored per-model `status` (for example `cooldown`) after its `until` has passed, because `routers/llm.py` does not compare `until` with the current time. Routing and `mode` do compare it, so only the display is stale. Report `ok` (or an `expired` flag) once `until` is past.
+- [DONE 3b.6: circuit breaker counts every transient error within a window; the retry is skipped once the breaker is open] First end-to-end run (3b.5): the primary `nvidia:moonshotai/kimi-k3.1-pro` failed 3 times in a row (transient) and was then rate limited within two minutes; 6 of 7 personas were served by the fallback `nemotron-3.5-super-vl-120b-a12b`. Measure primary reliability and latency before keeping it first in the chain.
+- [DONE 3b.6] `GET /api/v1/llm/status` shows the stored per-model `status` (for example `cooldown`) after its `until` has passed, because `routers/llm.py` does not compare `until` with the current time. Routing and `mode` do compare it, so only the display is stale. Report `ok` (or an `expired` flag) once `until` is past.
 
 ## Cleanup (any quiet moment)
-- No `.dockerignore` in `backend/`: the build context was about 475 MB (likely `backend/.venv`), and `COPY . .` puts it in every image.
+- [DONE 3b.6: `backend/.dockerignore`] No `.dockerignore` in `backend/`: the build context was about 475 MB (likely `backend/.venv`), and `COPY . .` puts it in every image.
 - The Celery worker runs as root (Celery's security warning at startup); `celery_beat` does not stop within compose's 10 s and is killed (exit 137).
 - Log lines use an em dash, which a Windows `cmd` console shows as mojibake when reading `docker compose logs`.
 - Unused imports: agents/partitioner.py, routers/pipeline.py (3), tasks/ingest_news.py (2); f-strings without placeholders in routers/demo.py.

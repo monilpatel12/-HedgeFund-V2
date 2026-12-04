@@ -341,7 +341,7 @@ async def test_recovered_primary_is_used_again_after_its_cooldown(gw, client, cl
     assert (await _state(redis_async, PRIMARY)).status is ModelStatus.OK
 
 
-# --- TRANSIENT ---
+# --- TRANSIENT and the circuit breaker ---
 
 
 async def test_503_is_retried_once_then_fails_over(gw, client, sleeps, redis_async) -> None:
@@ -354,7 +354,8 @@ async def test_503_is_retried_once_then_fails_over(gw, client, sleeps, redis_asy
     assert 1.0 <= sleeps[0] <= 1.5
     assert [a["outcome"] for a in result["attempts"]] == ["transient", "transient", "ok"]
     state = await _state(redis_async, PRIMARY)
-    assert (state.status, state.consecutive_failures, state.last_error_kind) == (ModelStatus.OK, 1, "transient")
+    # Both errors count toward the breaker; two is still below the default of three.
+    assert (state.status, state.consecutive_failures, state.last_error_kind) == (ModelStatus.OK, 2, "transient")
 
 
 async def test_503_then_success_stays_on_the_primary(gw, client, redis_async) -> None:
@@ -376,30 +377,135 @@ async def test_timeout_is_transient(gw, client) -> None:
     assert (result["model"], result["content"]) == (PRIMARY[1], "late")
 
 
-async def test_breaker_opens_after_three_consecutive_failures(gw, client, redis_async) -> None:
-    for _ in range(3):
-        client.on(PRIMARY, _status(500), _status(500))
-        await gw()
+async def test_three_transient_errors_open_the_breaker_and_the_next_call_skips_the_model(
+    gw, client, sleeps, redis_async,
+) -> None:
+    client.on(PRIMARY, _status(503), _status(503), _status(500))
 
+    first = await gw()  # errors 1 and 2 (the retry), then fails over
+    second = await gw()  # error 3 opens the breaker: no retry, straight to the fallback
+
+    assert [a["outcome"] for a in first["attempts"]] == ["transient", "transient", "ok"]
+    assert [a["outcome"] for a in second["attempts"]] == ["transient", "ok"]
+    assert len(sleeps) == 1
     state = await _state(redis_async, PRIMARY)
-    assert (state.status, state.until, state.consecutive_failures) == (ModelStatus.COOLDOWN, T0 + 120, 3)
+    assert (state.status, state.until, state.consecutive_failures, state.breaker) == (
+        ModelStatus.COOLDOWN, T0 + 120, 3, True,
+    )
 
     client.calls.clear()
-    result = await gw()
+    third = await gw()
     assert client.calls == [SECOND[1]]
-    assert result["attempts"][0]["outcome"] == "skipped_cooldown"
+    assert [a["outcome"] for a in third["attempts"]] == ["skipped_cooldown", "ok"]
 
 
-async def test_breaker_reopens_on_the_first_failure_after_its_cooldown(gw, client, clock, redis_async) -> None:
-    for _ in range(3):
-        client.on(PRIMARY, _status(500), _status(500))
-        await gw()
-    clock.now = T0 + 121
-    client.on(PRIMARY, _status(500), _status(500))
+async def test_errors_older_than_the_window_do_not_count(gw, client, clock, redis_async) -> None:
+    client.on(PRIMARY, _status(503), _status(503))
+    await gw()  # two errors at T0
+    clock.now = T0 + 61
+    client.on(PRIMARY, _status(503))
+
+    result = await gw()  # one error at T0+61, then the retry succeeds
+
+    assert result["model"] == PRIMARY[1]
+    state = await _state(redis_async, PRIMARY)
+    assert (state.status, state.consecutive_failures) == (ModelStatus.OK, 0)
+
+
+async def test_window_and_threshold_follow_the_settings(gw, client, clock, redis_async, monkeypatch) -> None:
+    monkeypatch.setenv("LLM_BREAKER_FAILURES", "2")
+    monkeypatch.setenv("LLM_BREAKER_WINDOW_SECONDS", "10")
+    monkeypatch.setenv("LLM_BREAKER_COOLDOWN_SECONDS", "30")
+    get_settings.cache_clear()
+    assert await gateway.record_failure(redis_async, *PRIMARY, LLMErrorKind.TRANSIENT, now=T0 - 11) == 1
+    client.on(PRIMARY, _status(503), _status(503))
 
     await gw()
 
-    assert (await _state(redis_async, PRIMARY)).until == T0 + 121 + 120
+    state = await _state(redis_async, PRIMARY)
+    assert (state.status, state.until) == (ModelStatus.COOLDOWN, T0 + 30)
+
+
+async def test_a_success_resets_the_count(gw, client, redis_async) -> None:
+    client.on(PRIMARY, _status(503), _status(503))
+    await gw()  # two errors
+    await gw()  # success on the primary resets the count
+    client.on(PRIMARY, _status(503))
+
+    result = await gw()  # one new error is below the threshold, so the retry goes ahead
+
+    assert result["model"] == PRIMARY[1]
+    assert await gateway.recent_failures(redis_async, *PRIMARY) == 0
+    assert (await _state(redis_async, PRIMARY)).status is ModelStatus.OK
+
+
+async def test_after_the_cooldown_the_model_is_tried_again_and_a_success_closes_the_breaker(
+    gw, client, clock, redis_async,
+) -> None:
+    client.on(PRIMARY, _status(503), _status(503), _status(503))
+    await gw()
+    await gw()  # breaker open until T0+120
+    clock.now = T0 + 120
+
+    result = await gw()
+
+    assert result["model"] == PRIMARY[1]
+    state = await _state(redis_async, PRIMARY)
+    assert (state.status, state.breaker, state.consecutive_failures) == (ModelStatus.OK, False, 0)
+
+
+async def test_one_failure_after_the_cooldown_reopens_the_breaker(gw, client, clock, sleeps, redis_async) -> None:
+    client.on(PRIMARY, _status(503), _status(503), _status(503))
+    await gw()
+    await gw()
+    clock.now = T0 + 121  # the earlier errors are outside the window by now
+    client.on(PRIMARY, _status(503))
+    client.calls.clear()
+
+    result = await gw()
+
+    assert client.calls == [PRIMARY[1], SECOND[1]]  # half-open: one try, no retry
+    assert [a["outcome"] for a in result["attempts"]] == ["transient", "ok"]
+    state = await _state(redis_async, PRIMARY)
+    assert (state.status, state.until, state.breaker) == (ModelStatus.COOLDOWN, T0 + 121 + 120, True)
+
+
+async def test_an_expired_rate_limit_cooldown_is_not_half_open(gw, client, clock, redis_async) -> None:
+    client.on(PRIMARY, _status(429, {"Retry-After": "30"}))
+    await gw()
+    clock.now = T0 + 31
+    client.on(PRIMARY, _status(503), _status(503))
+
+    await gw()  # two transient errors after a 429 cooldown: below the threshold, no breaker
+
+    state = await _state(redis_async, PRIMARY)
+    assert not state.blocked(clock.now)
+    assert state.breaker is False
+
+
+async def test_retry_is_skipped_when_the_breaker_opened_during_the_backoff(
+    gw, client, redis_async, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def other_worker_opens_it(_seconds: float) -> None:
+        await gateway.mark_cooldown(redis_async, *PRIMARY, 120, LLMErrorKind.TRANSIENT, now=T0, breaker=True)
+
+    monkeypatch.setattr(gateway, "_sleep", other_worker_opens_it)
+    client.on(PRIMARY, _status(503))
+
+    result = await gw()
+
+    assert client.calls == [PRIMARY[1], SECOND[1]]
+    assert result["model"] == SECOND[1]
+
+
+async def test_an_error_while_another_worker_opened_the_breaker_keeps_its_expiry(gw, redis_async) -> None:
+    await gateway.mark_cooldown(redis_async, *PRIMARY, 50, LLMErrorKind.TRANSIENT, now=T0, breaker=True)
+
+    until = await gateway._handle_failure(
+        redis_async, *PRIMARY, gateway.LLMCallError("boom", kind=LLMErrorKind.TRANSIENT),
+    )
+
+    assert until == T0 + 50
 
 
 # --- MODEL_GONE ---

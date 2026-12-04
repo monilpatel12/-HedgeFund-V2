@@ -49,6 +49,7 @@ class ChainEntry(BaseModel):
     free: bool
     status: str
     until: datetime | None
+    # Transient errors within LLM_BREAKER_WINDOW_SECONDS (the breaker's count); a success resets it.
     consecutive_failures: int
     last_error_kind: str | None
     usage: WindowUsage | None
@@ -83,13 +84,15 @@ async def llm_status(redis_client: Any = Depends(get_redis)) -> LLMStatus:
     for provider, model in gateway.resolve_chain("persona"):
         state = await gateway.get_state(redis_client, provider, model)
         usage = await limiter.get_usage(redis_client, provider, model, now=now)
+        # Same test as routing: a cooldown whose end time has passed means the model is available.
+        blocked = state.blocked(now)
         entries.append(ChainEntry(
             provider=provider,
             model=model,
             free=is_free(model),
-            status=state.status.value,
-            until=datetime.fromtimestamp(state.until, UTC) if state.until > 0 else None,
-            consecutive_failures=state.consecutive_failures,
+            status=state.status.value if blocked else gateway.ModelStatus.OK.value,
+            until=datetime.fromtimestamp(state.until, UTC) if blocked else None,
+            consecutive_failures=await gateway.recent_failures(redis_client, provider, model, now=now),
             last_error_kind=state.last_error_kind,
             usage=usage["model"],
             provider_usage=usage["provider"],

@@ -59,7 +59,7 @@ def test_defaults(make_settings) -> None:
     assert s.llm_call_timeout_seconds == 60.0
     assert s.llm_cooldown_default_seconds == 60.0
     assert s.llm_breaker_failures == 3
-    assert s.llm_breaker_open_seconds == 120.0
+    assert (s.llm_breaker_window_seconds, s.llm_breaker_cooldown_seconds) == (60.0, 120.0)
     assert s.llm_unavailable_hours == 6.0
     assert s.llm_limiter_max_wait_seconds == 60.0
     assert s.llm_max_concurrency == 4
@@ -246,7 +246,10 @@ def test_llm_call_timeout_must_be_positive(make_settings, value: str) -> None:
 
 @pytest.mark.parametrize(
     "name",
-    ["LLM_COOLDOWN_DEFAULT_SECONDS", "LLM_BREAKER_FAILURES", "LLM_BREAKER_OPEN_SECONDS", "LLM_UNAVAILABLE_HOURS"],
+    [
+        "LLM_COOLDOWN_DEFAULT_SECONDS", "LLM_BREAKER_FAILURES", "LLM_BREAKER_WINDOW_SECONDS",
+        "LLM_BREAKER_COOLDOWN_SECONDS", "LLM_UNAVAILABLE_HOURS",
+    ],
 )
 def test_failover_settings_must_be_positive(make_settings, name: str) -> None:
     with pytest.raises(ValidationError):
@@ -265,11 +268,11 @@ def test_limiter_settings_are_validated(make_settings) -> None:
 def test_failover_settings_are_read_from_the_environment(make_settings) -> None:
     s = make_settings(
         LLM_COOLDOWN_DEFAULT_SECONDS="30", LLM_BREAKER_FAILURES="5",
-        LLM_BREAKER_OPEN_SECONDS="300", LLM_UNAVAILABLE_HOURS="1.5",
+        LLM_BREAKER_WINDOW_SECONDS="90", LLM_BREAKER_COOLDOWN_SECONDS="300", LLM_UNAVAILABLE_HOURS="1.5",
     )
 
     assert (s.llm_cooldown_default_seconds, s.llm_breaker_failures) == (30.0, 5)
-    assert (s.llm_breaker_open_seconds, s.llm_unavailable_hours) == (300.0, 1.5)
+    assert (s.llm_breaker_window_seconds, s.llm_breaker_cooldown_seconds, s.llm_unavailable_hours) == (90.0, 300.0, 1.5)
 
 
 # --- Fallback model list and role overrides ---

@@ -1,0 +1,52 @@
+# Build context for every image in docker-compose.yml (context: ./backend).
+# The image needs requirements.txt, app/, alembic/, alembic.ini, scripts/ and pyproject.toml.
+# tests/ stays so pytest can run inside a container.
+
+# Secrets: never in an image
+.env
+.env.*
+**/.env
+**/.env.*
+
+# Version control and editors
+.git
+.gitignore
+.gitattributes
+**/.vscode
+**/.idea
+**/*.swp
+**/*.swo
+**/.DS_Store
+**/Thumbs.db
+
+# Virtual environments (a local .venv was most of the old ~475 MB context)
+.venv
+venv
+env
+
+# Python bytecode and packaging output
+**/__pycache__
+**/*.py[cod]
+**/*.egg-info
+build
+dist
+
+# Test, lint and type-check caches and coverage output
+.pytest_cache
+**/.pytest_cache
+.ruff_cache
+.mypy_cache
+.coverage
+.coverage.*
+htmlcov
+coverage.xml
+
+# Frontend output, in case a frontend folder ever lands in this context
+**/node_modules
+**/dist
+
+# Logs and the Dockerfile itself
+*.log
+logs
+Dockerfile
+.dockerignore

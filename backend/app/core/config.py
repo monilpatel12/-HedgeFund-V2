@@ -113,9 +113,11 @@ class Settings(BaseSettings):
     # --- LLM failover (app/llm/gateway.py) ---
     # Cooldown after a 429 that carries no Retry-After header.
     llm_cooldown_default_seconds: float = Field(default=60.0, gt=0)
-    # Consecutive transient failures (each after its one retry) that open the breaker, and for how long.
+    # Circuit breaker: this many transient errors (5xx, timeout; every request counts, retries
+    # included) within the window put the model in cooldown for llm_breaker_cooldown_seconds.
     llm_breaker_failures: int = Field(default=3, ge=1)
-    llm_breaker_open_seconds: float = Field(default=120.0, gt=0)
+    llm_breaker_window_seconds: float = Field(default=60.0, gt=0)
+    llm_breaker_cooldown_seconds: float = Field(default=120.0, gt=0)
     # How long a retired model (404, 410, unknown-model 400) is skipped.
     llm_unavailable_hours: float = Field(default=6.0, gt=0)
 

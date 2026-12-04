@@ -3,14 +3,17 @@
 Every call walks the chain from the top, so a recovered primary is used again as soon as its
 cooldown ends. Per-model state lives in Redis (shared by all workers) under
 ``llm:state:{provider}:{model}`` as a hash with fields status, until, consecutive_failures,
-last_error_kind and updated_at.
+last_error_kind, breaker and updated_at; recent transient errors are a sorted set under
+``llm:breaker:{provider}:{model}``.
 
 How each failure kind is handled (see LLMErrorKind):
 - RATE_LIMIT: cooldown for Retry-After, else LLM_COOLDOWN_DEFAULT_SECONDS; fail over.
-- TRANSIENT: one retry on the same model after ~1s; if that fails too, count a consecutive failure and
-  fail over. At LLM_BREAKER_FAILURES consecutive failures the model cools down for
-  LLM_BREAKER_OPEN_SECONDS. The count is only reset by a success, so the first failure after the
-  cooldown reopens it straight away.
+- TRANSIENT (circuit breaker): every error is counted, the same-model retry included. At
+  LLM_BREAKER_FAILURES errors within LLM_BREAKER_WINDOW_SECONDS the breaker opens: the model cools
+  down for LLM_BREAKER_COOLDOWN_SECONDS. Below that, the call retries the same model once after ~1s,
+  unless the breaker opened meanwhile (another call or worker), and then fails over. A success resets
+  the count. After a breaker cooldown the next call may try the model again (half-open); one more
+  transient error reopens the breaker at once.
 - MODEL_GONE: unavailable for LLM_UNAVAILABLE_HOURS; fail over.
 - AUTH, CONFIG: unavailable for 24 hours; fail over.
 - BAD_REQUEST, BAD_OUTPUT, or a failed `validate`: no state change; fail over for this call only.
@@ -26,6 +29,7 @@ import logging
 import math
 import random
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -42,6 +46,7 @@ from app.llm.wrapper import _DEFAULT_MAX_TOKENS, _complete
 logger = logging.getLogger(__name__)
 
 _STATE_KEY = "llm:state:{provider}:{model}"
+_BREAKER_KEY = "llm:breaker:{provider}:{model}"
 # Long enough to outlive any cooldown; stops keys for models removed from the chain piling up.
 _STATE_TTL_SECONDS = 7 * 86_400
 _AUTH_UNAVAILABLE_SECONDS = 24 * 3_600
@@ -112,14 +117,24 @@ class ModelState:
     consecutive_failures: int = 0
     last_error_kind: str | None = None
     updated_at: float = 0.0
+    # True while the current or last cooldown was set by the circuit breaker (cleared by a success).
+    breaker: bool = False
 
     def blocked(self, now: float) -> bool:
         """True while a cooldown or unavailability window is still running."""
         return self.status is not ModelStatus.OK and self.until > now
 
+    def half_open(self, now: float) -> bool:
+        """True once a breaker cooldown has ended and no call has succeeded since."""
+        return self.breaker and self.status is ModelStatus.COOLDOWN and not self.blocked(now)
+
 
 def _key(provider: str, model: str) -> str:
     return _STATE_KEY.format(provider=provider, model=model)
+
+
+def _breaker_key(provider: str, model: str) -> str:
+    return _BREAKER_KEY.format(provider=provider, model=model)
 
 
 def _text(value: Any) -> str:
@@ -137,6 +152,7 @@ async def get_state(redis_client: Any, provider: str, model: str) -> ModelState:
         consecutive_failures=int(fields.get("consecutive_failures", 0)),
         last_error_kind=fields.get("last_error_kind") or None,
         updated_at=float(fields.get("updated_at", 0.0)),
+        breaker=fields.get("breaker") == "1",
     )
 
 
@@ -146,16 +162,22 @@ async def _write(redis_client: Any, provider: str, model: str, fields: dict[str,
     await redis_client.expire(key, _STATE_TTL_SECONDS)
 
 
-def _blocked_fields(status: ModelStatus, seconds: float, kind: LLMErrorKind, now: float | None) -> dict[str, Any]:
+def _blocked_fields(
+    status: ModelStatus, seconds: float, kind: LLMErrorKind, now: float | None, *, breaker: bool = False,
+) -> dict[str, Any]:
     now = _now() if now is None else now
-    return {"status": status.value, "until": now + seconds, "last_error_kind": kind.value, "updated_at": now}
+    return {
+        "status": status.value, "until": now + seconds, "last_error_kind": kind.value,
+        "breaker": int(breaker), "updated_at": now,
+    }
 
 
 async def mark_cooldown(  # noqa: PLR0913 - the key needs provider and model
-    redis_client: Any, provider: str, model: str, seconds: float, kind: LLMErrorKind, *, now: float | None = None,
+    redis_client: Any, provider: str, model: str, seconds: float, kind: LLMErrorKind, *,
+    now: float | None = None, breaker: bool = False,
 ) -> float:
-    """Skip the model for `seconds`. Returns the expiry (epoch seconds)."""
-    fields = _blocked_fields(ModelStatus.COOLDOWN, seconds, kind, now)
+    """Skip the model for `seconds`. `breaker` marks a circuit-breaker cooldown. Returns the expiry."""
+    fields = _blocked_fields(ModelStatus.COOLDOWN, seconds, kind, now, breaker=breaker)
     await _write(redis_client, provider, model, fields)
     return fields["until"]
 
@@ -170,23 +192,42 @@ async def mark_unavailable(  # noqa: PLR0913 - the key needs provider and model
 
 
 async def mark_ok(redis_client: Any, provider: str, model: str, *, now: float | None = None) -> None:
-    """Clear any cooldown and the consecutive-failure count. last_error_kind is kept as history."""
+    """Clear any cooldown, the breaker and the failure count. last_error_kind is kept as history."""
     now = _now() if now is None else now
+    await redis_client.delete(_breaker_key(provider, model))
     await _write(
         redis_client, provider, model,
-        {"status": ModelStatus.OK.value, "until": 0.0, "consecutive_failures": 0, "updated_at": now},
+        {"status": ModelStatus.OK.value, "until": 0.0, "consecutive_failures": 0, "breaker": 0, "updated_at": now},
     )
 
 
 async def record_failure(
     redis_client: Any, provider: str, model: str, kind: LLMErrorKind, *, now: float | None = None,
 ) -> int:
-    """Count one consecutive failure (atomic across workers). Returns the new count."""
+    """Count one transient error. Returns how many fall within LLM_BREAKER_WINDOW_SECONDS, this one
+    included. The count is kept in a sorted set updated in one transaction, so it is exact across
+    workers; the hash copy (consecutive_failures) is for display only."""
     now = _now() if now is None else now
-    key = _key(provider, model)
-    count = int(await redis_client.hincrby(key, "consecutive_failures", 1))
-    await _write(redis_client, provider, model, {"last_error_kind": kind.value, "updated_at": now})
-    return count
+    window = get_settings().llm_breaker_window_seconds
+    key = _breaker_key(provider, model)
+    async with redis_client.pipeline(transaction=True) as pipe:
+        pipe.zremrangebyscore(key, "-inf", now - window)
+        pipe.zadd(key, {f"{now}:{uuid.uuid4().hex}": now})
+        pipe.zcard(key)
+        pipe.expire(key, math.ceil(window) + 1)
+        _, _, count, _ = await pipe.execute()
+    await _write(
+        redis_client, provider, model,
+        {"consecutive_failures": int(count), "last_error_kind": kind.value, "updated_at": now},
+    )
+    return int(count)
+
+
+async def recent_failures(redis_client: Any, provider: str, model: str, *, now: float | None = None) -> int:
+    """Transient errors within LLM_BREAKER_WINDOW_SECONDS, as of `now`."""
+    now = _now() if now is None else now
+    window = get_settings().llm_breaker_window_seconds
+    return int(await redis_client.zcount(_breaker_key(provider, model), now - window, "+inf"))
 
 
 # ---------------------------------------------------------------------------
@@ -204,6 +245,31 @@ def _passes(validate: Callable[[str], object] | None, content: str, provider: st
         return False
 
 
+async def _trip_breaker(redis_client: Any, provider: str, model: str, kind: LLMErrorKind) -> float | None:
+    """Count a transient error and open the breaker if due. Returns the expiry if the model is blocked."""
+    settings = get_settings()
+    now = _now()
+    state = await get_state(redis_client, provider, model)
+    failures = await record_failure(redis_client, provider, model, kind, now=now)
+    cooldown = settings.llm_breaker_cooldown_seconds
+    if state.blocked(now):
+        # Another call or worker opened it while this request was in flight.
+        return state.until
+    if state.half_open(now):
+        logger.warning(
+            "%s:%s failed again after its breaker cooldown; cooling down for %.0fs", provider, model, cooldown,
+        )
+        return await mark_cooldown(redis_client, provider, model, cooldown, kind, now=now, breaker=True)
+    if failures >= settings.llm_breaker_failures:
+        logger.warning(
+            "%s:%s breaker open: %d transient errors within %.0fs; cooling down for %.0fs",
+            provider, model, failures, settings.llm_breaker_window_seconds, cooldown,
+        )
+        return await mark_cooldown(redis_client, provider, model, cooldown, kind, now=now, breaker=True)
+    logger.warning("%s:%s transient error %d of %d", provider, model, failures, settings.llm_breaker_failures)
+    return None
+
+
 async def _handle_failure(redis_client: Any, provider: str, model: str, exc: LLMCallError) -> float | None:
     """Update the model's state for a failed call. Returns the expiry if the model is now blocked."""
     settings = get_settings()
@@ -215,15 +281,7 @@ async def _handle_failure(redis_client: Any, provider: str, model: str, exc: LLM
         logger.warning("%s:%s rate limited; cooling down for %.0fs", provider, model, seconds)
         return await mark_cooldown(redis_client, provider, model, seconds, kind)
     if kind is LLMErrorKind.TRANSIENT:
-        failures = await record_failure(redis_client, provider, model, kind)
-        if failures >= settings.llm_breaker_failures:
-            logger.warning(
-                "%s:%s failed %d times in a row; cooling down for %.0fs",
-                provider, model, failures, settings.llm_breaker_open_seconds,
-            )
-            return await mark_cooldown(redis_client, provider, model, settings.llm_breaker_open_seconds, kind)
-        logger.warning("%s:%s transient failure %d of %d", provider, model, failures, settings.llm_breaker_failures)
-        return None
+        return await _trip_breaker(redis_client, provider, model, kind)
     if kind is LLMErrorKind.MODEL_GONE:
         logger.error(
             "Model %s:%s is gone (%s); skipping it for %.1fh",
@@ -383,6 +441,17 @@ async def _affordable(redis_client: Any, model: str, request: _Request) -> bool:
     return await tracker.async_can_afford(estimate)
 
 
+async def _may_retry(redis_client: Any, provider: str, model: str, walk: _Walk) -> bool:
+    """Back off before the one same-model retry, then check the breaker again: another call or
+    worker may have opened it meanwhile. False (and the expiry recorded) if the model is now blocked."""
+    await _sleep(_TRANSIENT_BACKOFF_SECONDS + random.uniform(0, _TRANSIENT_JITTER_SECONDS))  # noqa: S311 - jitter, not crypto
+    state = await get_state(redis_client, provider, model)
+    if state.blocked(_now()):
+        walk.expiries.append(state.until)
+        return False
+    return True
+
+
 async def _walk_chain(  # noqa: C901, PLR0912 - one branch per outcome keeps the policy readable
     redis_client: Any, chain: list[tuple[str, str]], request: _Request, attempts: list[dict[str, Any]],
 ) -> dict[str, Any] | _Walk:
@@ -434,12 +503,14 @@ async def _walk_chain(  # noqa: C901, PLR0912 - one branch per outcome keeps the
             except LLMCallError as exc:
                 # The token estimate stays recorded: the real count is unknown and over-counting is safe.
                 attempt(provider, model, exc.kind.value, time.monotonic() - start)
-                if exc.kind is LLMErrorKind.TRANSIENT and try_number == 1:
-                    await _sleep(_TRANSIENT_BACKOFF_SECONDS + random.uniform(0, _TRANSIENT_JITTER_SECONDS))  # noqa: S311 - jitter, not crypto
-                    continue
                 until = await _handle_failure(redis_client, provider, model, exc)
                 if until is not None:
                     walk.expiries.append(until)
+                    break
+                if exc.kind is LLMErrorKind.TRANSIENT and try_number == 1 and await _may_retry(
+                    redis_client, provider, model, walk,
+                ):
+                    continue
                 break
 
             await limiter.record_usage(
