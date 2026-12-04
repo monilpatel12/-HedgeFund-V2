@@ -12,7 +12,7 @@ from app.tasks.celery_app import app
 
 
 async def _run() -> dict[str, Any]:
-    redis_client = aioredis.from_url(get_settings().redis_url)
+    redis_client = aioredis.from_url(get_settings().redis_url.get_secret_value())
     try:
         return await run_health_check(redis_client)
     finally:

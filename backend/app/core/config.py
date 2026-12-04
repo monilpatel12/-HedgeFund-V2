@@ -13,10 +13,12 @@ module (including db.engine and the Celery app) can import it without cycles.
 from __future__ import annotations
 
 import json
+from datetime import UTC, date, datetime
 from functools import lru_cache
 from typing import Literal, get_args
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ProviderType = Literal["deepseek", "openrouter", "nvidia", "google"]
@@ -48,7 +50,8 @@ class Settings(BaseSettings):
 
     # --- Infrastructure ---
     database_url: SecretStr
-    redis_url: str = "redis://redis:6379/0"
+    # Secret because the URL may carry a password (redis://:pw@host).
+    redis_url: SecretStr = SecretStr("redis://redis:6379/0")
     # Read by docker-compose for the timescaledb service; the app itself uses DATABASE_URL.
     postgres_password: SecretStr | None = None
 
@@ -61,11 +64,11 @@ class Settings(BaseSettings):
 
     # --- Signal scoring and gating ---
     signal_quality_gate: float = 0.35
-    weight_volume_spike: float = 0.25
-    weight_price_breakout: float = 0.25
-    weight_insider_cluster: float = 0.20
-    weight_news_catalyst: float = 0.20
-    weight_sector_momentum: float = 0.10
+    weight_volume_spike: float = Field(default=0.25, ge=0)
+    weight_price_breakout: float = Field(default=0.25, ge=0)
+    weight_insider_cluster: float = Field(default=0.20, ge=0)
+    weight_news_catalyst: float = Field(default=0.20, ge=0)
+    weight_sector_momentum: float = Field(default=0.10, ge=0)
     opportunity_dedup_ttl_seconds: int = 3600
 
     # --- Signal detectors ---
@@ -73,6 +76,7 @@ class Settings(BaseSettings):
     insider_cluster_window_days: int = 30
     volume_zscore_threshold: float = 2.0
     gap_threshold: float = 0.03
+    # A JSON object of ticker -> sector, checked at startup (see _check_sector_map).
     sector_map_json: str = Field(default="{}", validation_alias="SECTOR_MAP")
     sector_momentum_threshold: float = 0.02
     sector_min_coverage: float = 0.6
@@ -80,6 +84,10 @@ class Settings(BaseSettings):
         default="earnings,surprise,partnership,acquisition,FDA,approval,revenue,upgrade",
         validation_alias="NEWS_CATALYST_KEYWORDS",
     )
+
+    # --- Market calendar ---
+    # IANA zone that defines "today" for daily price data (see market_today).
+    market_timezone: str = "America/New_York"
 
     # --- Committee analysis ---
     agent_variance_threshold: float = 8.0
@@ -134,6 +142,27 @@ class Settings(BaseSettings):
     massive_api_key: SecretStr | None = None
     fmp_api_key: SecretStr | None = None
 
+    @field_validator("sector_map_json")
+    @classmethod
+    def _check_sector_map(cls, value: str) -> str:
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"SECTOR_MAP is not valid JSON: {exc.msg}") from exc
+        if not isinstance(parsed, dict):
+            # ValueError, not TypeError: pydantic reports only ValueError as a ValidationError.
+            raise ValueError(f"SECTOR_MAP must be a JSON object, got {type(parsed).__name__}")  # noqa: TRY004
+        return value
+
+    @field_validator("market_timezone")
+    @classmethod
+    def _check_market_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"MARKET_TIMEZONE is not a known IANA time zone: {value!r}") from exc
+        return value
+
     @property
     def watchlist(self) -> list[str]:
         return [t.strip() for t in self.watchlist_csv.split(",") if t.strip()]
@@ -145,6 +174,10 @@ class Settings(BaseSettings):
     @property
     def sector_map(self) -> dict[str, str]:
         return json.loads(self.sector_map_json)
+
+    def market_today(self, now: datetime | None = None) -> date:
+        """Today's date in MARKET_TIMEZONE, independent of the machine's time zone."""
+        return (now or datetime.now(UTC)).astimezone(ZoneInfo(self.market_timezone)).date()
 
     @property
     def signal_weights(self) -> dict[str, float]:
@@ -172,7 +205,7 @@ class Settings(BaseSettings):
         return _parse_model_ref(raw) if raw and raw.strip() else None
 
     def api_key_for(self, provider: str) -> str | None:
-        """Return the API key for an LLM provider, or None if it is unset or empty.
+        """Return the API key for an LLM provider, or None if it is unset, empty or only whitespace.
 
         Raises ValueError for a provider that has no key setting.
         """
@@ -185,7 +218,9 @@ class Settings(BaseSettings):
         if provider not in keys:
             raise ValueError(f"Unknown provider: {provider}")
         secret = keys[provider]
-        return (secret.get_secret_value() or None) if secret is not None else None
+        if secret is None or not secret.get_secret_value().strip():
+            return None
+        return secret.get_secret_value()
 
 
 @lru_cache

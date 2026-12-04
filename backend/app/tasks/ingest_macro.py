@@ -19,7 +19,7 @@ from app.tasks.celery_app import app
 
 logger = logging.getLogger(__name__)
 
-_REDIS_URL = get_settings().redis_url
+_REDIS_URL = get_settings().redis_url.get_secret_value()
 
 
 @app.task(name="app.tasks.ingest_macro.run", bind=True, max_retries=2)

@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Callable
 from types import ModuleType
 
@@ -91,11 +92,14 @@ def test_all_known_types_with_zero_weight_score_zero(monkeypatch: pytest.MonkeyP
     assert scorer.compute_composite_score([make_signal("volume_spike", 1.0)]) == 0.0
 
 
-def test_unknown_signal_type_without_score_raises() -> None:
-    # NOTE: unknown types are excluded from the weights but their "score" is still read,
-    # so a malformed unknown signal crashes the whole scan for that ticker.
-    with pytest.raises(KeyError):
-        scorer.compute_composite_score([make_signal("volume_spike", 0.5), {"signal_type": "unknown_type"}])
+def test_unknown_signal_type_without_score_is_ignored_with_a_warning(caplog: pytest.LogCaptureFixture) -> None:
+    signals = [make_signal("volume_spike", 0.5), {"signal_type": "unknown_type"}, {"score": 1.0}]
+
+    with caplog.at_level(logging.WARNING, logger=scorer.__name__):
+        assert scorer.compute_composite_score(signals) == pytest.approx(0.5)
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == ["Unknown signal type 'unknown_type': weight 0", "Unknown signal type None: weight 0"]
 
 
 # --- Boundaries ---

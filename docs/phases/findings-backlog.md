@@ -23,11 +23,11 @@ Suggested location: `docs/phases/findings-backlog.md`
 - Ten Redis clients still use plain `from_url` without explicit timeouts (graph.py:55, scan_market.py:41, ingest_macro.py:31, analyse_opportunity.py x4, routers/pipeline.py, events.py, demo.py). Use the shared helper.
 - Most dependencies in requirements.txt are unpinned. Pin or lock them.
 - Logging is not configured; compose startup ordering fails on a fresh volume.
-- SQL is built from strings in `detectors/insider_cluster.py:19` and `news_catalyst.py:25`. Use bound parameters.
+- [DONE] SQL is built from strings in `detectors/insider_cluster.py:19` and `news_catalyst.py:25`. Use bound parameters.
 - Migrations never create the TimescaleDB extension. Add `CREATE EXTENSION IF NOT EXISTS`.
-- Scorer raises KeyError on an unknown signal type (`signals/scorer.py:32`).
-- Config: REDIS_URL should be a SecretStr; validate signal weights (non-negative); parse SECTOR_MAP at startup and require an object; treat a whitespace-only API key as unset.
-- `date.today()` depends on the machine timezone (`tasks/backfill_history.py:62`, `tasks/ingest_price.py:26`).
+- [DONE] Scorer raises KeyError on an unknown signal type (`signals/scorer.py:32`). Now logged with weight 0.
+- [DONE] Config: REDIS_URL should be a SecretStr; validate signal weights (non-negative); parse SECTOR_MAP at startup and require an object; treat a whitespace-only API key as unset.
+- [DONE] `date.today()` depends on the machine timezone (`tasks/backfill_history.py:62`, `tasks/ingest_price.py:26`). Now MARKET_TIMEZONE.
 
 ## Phase 4: Four personas and committee logic
 - First, a diagnostic: `partition_for_persona` filters nothing on real snapshots and is reportedly not called in production. Trace where persona data is actually partitioned and prove with a test that, for example, Buffett's prompt contains no news.

@@ -8,7 +8,7 @@ OHLCV data via yfinance to give signal detectors an immediate baseline.
 from __future__ import annotations
 
 import logging
-from datetime import date, timedelta
+from datetime import timedelta
 
 from sqlalchemy import func, select
 
@@ -59,7 +59,7 @@ def run_backfill() -> dict:
     watchlist = _parse_watchlist()
     connector = YFinanceConnector()
     
-    today = date.today()
+    today = get_settings().market_today()
     from_date = today - timedelta(days=BACKFILL_DAYS)
     
     total_rows = 0

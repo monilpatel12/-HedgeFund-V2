@@ -93,7 +93,7 @@ async def main() -> int:
     settings = get_settings()
     chain = _configured_chain()
     primary = chain[0]
-    redis_client = aioredis.from_url(settings.redis_url)
+    redis_client = aioredis.from_url(settings.redis_url.get_secret_value())
     pacer = _Pacer()
     rows: list[list[str]] = []
     primary_ok = False

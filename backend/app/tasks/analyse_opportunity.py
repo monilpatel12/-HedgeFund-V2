@@ -37,7 +37,7 @@ from app.tasks.celery_app import app
 
 logger = logging.getLogger(__name__)
 
-_REDIS_URL = get_settings().redis_url
+_REDIS_URL = get_settings().redis_url.get_secret_value()
 _BLPOP_TIMEOUT_SECONDS = 30
 
 AGENTS = ["buffett", "munger", "ackman", "cohen", "dalio", "soros", "druckenmiller"]

@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/events", tags=["events"])
 
-_REDIS_URL = get_settings().redis_url
+_REDIS_URL = get_settings().redis_url.get_secret_value()
 
 
 @router.get("/stream")

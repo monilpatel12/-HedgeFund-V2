@@ -1,4 +1,6 @@
 import json
+from datetime import UTC, date, datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic import ValidationError
@@ -35,7 +37,8 @@ def make_settings(monkeypatch: pytest.MonkeyPatch):
 def test_defaults(make_settings) -> None:
     s = make_settings()
 
-    assert s.redis_url == "redis://redis:6379/0"
+    assert s.redis_url.get_secret_value() == "redis://redis:6379/0"
+    assert s.market_timezone == "America/New_York"
     assert s.postgres_password is None
     assert s.watchlist == DEFAULT_WATCHLIST
     assert s.scan_interval_seconds == 900
@@ -135,9 +138,8 @@ def test_news_keywords_from_env(make_settings) -> None:
     assert s.news_catalyst_keywords == ["merger", "guidance"]
 
 
-def test_news_keywords_are_not_escaped(make_settings) -> None:
-    # NOTE: keywords are pasted into the news_catalyst SQL as ILIKE literals; nothing here rejects a
-    # quote or a % (app/core/config.py:128, app/signals/detectors/news_catalyst.py:20-22).
+def test_news_keywords_keep_quotes_and_percent_signs(make_settings) -> None:
+    # The news_catalyst detector binds each keyword as a parameter, so a quote is safe.
     assert make_settings(NEWS_CATALYST_KEYWORDS="o'neil,100%").news_catalyst_keywords == ["o'neil", "100%"]
 
 
@@ -150,18 +152,15 @@ def test_sector_map_from_json(make_settings) -> None:
     assert make_settings(SECTOR_MAP=json.dumps(mapping)).sector_map == mapping
 
 
-def test_malformed_sector_map_fails_on_use_not_at_startup(make_settings) -> None:
-    # NOTE: SECTOR_MAP is only parsed when the property is read, so a typo starts the app and then
-    # fails inside the scan (app/core/config.py:131-133).
-    s = make_settings(SECTOR_MAP="{not json")
-
-    with pytest.raises(json.JSONDecodeError):
-        _ = s.sector_map
+def test_malformed_sector_map_fails_at_startup(make_settings) -> None:
+    with pytest.raises(ValidationError, match="SECTOR_MAP is not valid JSON"):
+        make_settings(SECTOR_MAP="{not json")
 
 
-def test_sector_map_that_is_not_an_object_is_returned_as_is(make_settings) -> None:
-    # NOTE: the property is typed dict[str, str] but any JSON value is accepted.
-    assert make_settings(SECTOR_MAP='["SMR"]').sector_map == ["SMR"]
+@pytest.mark.parametrize("value", ['["SMR"]', '"nuclear"', "3", "null"])
+def test_sector_map_that_is_not_an_object_fails_at_startup(make_settings, value: str) -> None:
+    with pytest.raises(ValidationError, match="SECTOR_MAP must be a JSON object"):
+        make_settings(SECTOR_MAP=value)
 
 
 # --- Signal weights ---
@@ -187,12 +186,44 @@ def test_signal_weights_from_env(make_settings) -> None:
     assert s.signal_weights["sector_momentum"] == 0.0
 
 
-def test_signal_weights_are_not_validated(make_settings) -> None:
-    # NOTE: weights need not sum to 1 and may be negative (app/core/config.py:64-68).
-    s = make_settings(WEIGHT_VOLUME_SPIKE="-1", WEIGHT_NEWS_CATALYST="5")
+@pytest.mark.parametrize(
+    "name",
+    ["WEIGHT_VOLUME_SPIKE", "WEIGHT_PRICE_BREAKOUT", "WEIGHT_INSIDER_CLUSTER", "WEIGHT_NEWS_CATALYST",
+     "WEIGHT_SECTOR_MOMENTUM"],
+)
+def test_negative_signal_weight_is_rejected(make_settings, name: str) -> None:
+    with pytest.raises(ValidationError):
+        make_settings(**{name: "-0.1"})
 
-    assert s.signal_weights["volume_spike"] == -1.0
+
+def test_signal_weights_need_not_sum_to_one(make_settings) -> None:
+    s = make_settings(WEIGHT_VOLUME_SPIKE="0", WEIGHT_NEWS_CATALYST="5")
+
+    assert s.signal_weights["volume_spike"] == 0.0
     assert s.signal_weights["news_catalyst"] == 5.0
+
+
+# --- Market time zone ---
+
+
+def test_market_today_uses_the_market_time_zone(make_settings) -> None:
+    # 03:00 UTC on 5 December is still 4 December in New York (UTC-5).
+    now = datetime(2026, 12, 5, 3, 0, tzinfo=UTC)
+
+    assert make_settings().market_today(now) == date(2026, 12, 4)
+    assert make_settings(MARKET_TIMEZONE="Asia/Tokyo").market_today(now) == date(2026, 12, 5)
+
+
+def test_market_today_without_an_argument_uses_the_current_time(make_settings) -> None:
+    s = make_settings()
+
+    assert s.market_today() == datetime.now(ZoneInfo("America/New_York")).date()
+
+
+@pytest.mark.parametrize("value", ["Mars/Olympus", "", "not a zone"])
+def test_unknown_market_timezone_is_rejected(make_settings, value: str) -> None:
+    with pytest.raises(ValidationError):
+        make_settings(MARKET_TIMEZONE=value)
 
 
 @pytest.mark.parametrize(
@@ -302,10 +333,9 @@ def test_empty_key_gives_none(make_settings) -> None:
     assert make_settings(NVIDIA_API_KEY="").api_key_for("nvidia") is None
 
 
-def test_whitespace_key_is_returned_as_is(make_settings) -> None:
-    # NOTE: a key of only spaces is not treated as missing, so the wrapper builds a client and the
-    # failure surfaces later as a provider 401 (app/core/config.py:175).
-    assert make_settings(NVIDIA_API_KEY="   ").api_key_for("nvidia") == "   "
+@pytest.mark.parametrize("value", ["   ", "\t", " \n "])
+def test_whitespace_only_key_counts_as_unset(make_settings, value: str) -> None:
+    assert make_settings(NVIDIA_API_KEY=value).api_key_for("nvidia") is None
 
 
 @pytest.mark.parametrize("provider", ["openai", "", "NVIDIA"])
@@ -377,9 +407,9 @@ def test_secret_values_are_still_readable_on_purpose(make_settings) -> None:
     assert s.api_key_for("nvidia") == SECRETS["NVIDIA_API_KEY"]
 
 
-def test_redis_password_is_shown_when_printed(make_settings) -> None:
-    # NOTE: REDIS_URL is a plain str, so a password in it (redis://:pw@host) is printed with the
-    # settings, unlike DATABASE_URL (app/core/config.py:51).
+def test_redis_password_is_masked_when_printed(make_settings) -> None:
     s = make_settings(REDIS_URL="redis://:redis-secret-xyz@redis:6379/0")
 
-    assert "redis-secret-xyz" in repr(s)
+    assert "redis-secret-xyz" not in repr(s)
+    assert "redis-secret-xyz" not in s.model_dump_json()
+    assert s.redis_url.get_secret_value() == "redis://:redis-secret-xyz@redis:6379/0"

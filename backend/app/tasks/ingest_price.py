@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, timedelta
+from datetime import timedelta
 
 from app.connectors.yfinance_connector import YFinanceConnector
 from app.core.config import get_settings
@@ -23,7 +23,7 @@ def run(self: object, days_back: int = 1) -> dict:
     """
     tickers = get_settings().watchlist
 
-    today = date.today()
+    today = get_settings().market_today()
     yesterday = today - timedelta(days=days_back)
 
     connector = YFinanceConnector()

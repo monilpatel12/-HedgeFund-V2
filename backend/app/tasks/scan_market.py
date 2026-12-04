@@ -27,7 +27,7 @@ from app.tasks.celery_app import app
 
 logger = logging.getLogger(__name__)
 
-_REDIS_URL = get_settings().redis_url
+_REDIS_URL = get_settings().redis_url.get_secret_value()
 _INSTRUMENTATION_TTL = 3600  # 1 hour
 
 

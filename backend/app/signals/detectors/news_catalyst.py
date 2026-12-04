@@ -15,11 +15,10 @@ from app.core.config import get_settings
 
 NEWS_CATALYST_KEYWORDS: list[str] = get_settings().news_catalyst_keywords
 
-# Build ILIKE clause dynamically — ILIKE patterns cannot be parameterized as
-# arrays in PostgreSQL, so we inject them as string literals into the query.
-_ilike_clause = " OR ".join(
-    f"headline ILIKE '%{kw}%'" for kw in NEWS_CATALYST_KEYWORDS
-)
+# One bound ILIKE pattern per keyword (:kw_0, :kw_1, ...); the SQL holds only parameter names.
+# Each pattern is %keyword%, so a keyword still matches anywhere in the headline.
+_KEYWORD_PARAMS: dict[str, str] = {f"kw_{i}": f"%{kw}%" for i, kw in enumerate(NEWS_CATALYST_KEYWORDS)}
+_ilike_clause = " OR ".join(f"headline ILIKE :{name}" for name in _KEYWORD_PARAMS) or "FALSE"
 
 NEWS_CATALYST_SQL = text(
     f"""
@@ -42,7 +41,7 @@ def detect_news_catalyst(session: Session, ticker: str) -> dict | None:
     """Return a news catalyst signal dict if keyword-matching news found in 48h, else None."""
     row = session.execute(
         NEWS_CATALYST_SQL,
-        {"ticker": ticker},
+        {"ticker": ticker, **_KEYWORD_PARAMS},
     ).fetchone()
 
     if row is None:

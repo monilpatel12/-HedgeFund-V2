@@ -22,7 +22,7 @@ router = APIRouter(prefix="/api/v1/llm", tags=["llm"])
 
 
 async def get_redis() -> AsyncIterator[Any]:
-    client = aioredis.from_url(get_settings().redis_url)
+    client = aioredis.from_url(get_settings().redis_url.get_secret_value())
     try:
         yield client
     finally:

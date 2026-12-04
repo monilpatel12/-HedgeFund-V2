@@ -37,7 +37,7 @@ def sync_client(*, max_block_seconds: float | None = None) -> redis.Redis:
         else max_block_seconds + BLOCKING_READ_MARGIN_SECONDS
     )
     return redis.Redis.from_url(
-        get_settings().redis_url,
+        get_settings().redis_url.get_secret_value(),
         socket_connect_timeout=CONNECT_TIMEOUT_SECONDS,
         socket_timeout=socket_timeout,
         health_check_interval=HEALTH_CHECK_INTERVAL_SECONDS,

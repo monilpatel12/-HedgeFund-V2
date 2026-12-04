@@ -4,7 +4,7 @@ from celery.signals import worker_ready
 
 from app.core.config import get_settings
 
-REDIS_URL = get_settings().redis_url
+REDIS_URL = get_settings().redis_url.get_secret_value()
 SCAN_INTERVAL = get_settings().scan_interval_seconds
 
 app = Celery(

@@ -13,10 +13,9 @@ from app.core.config import get_settings
 MIN_INSIDER_CLUSTER_SIZE = get_settings().min_insider_cluster_size
 INSIDER_CLUSTER_WINDOW_DAYS = get_settings().insider_cluster_window_days
 
-# NOTE: INTERVAL cannot use a bind parameter directly in PostgreSQL.
-# window_days is injected as an f-string literal; min_insiders uses a bind param.
+# Every value is a bind parameter; the window is built as :window_days * INTERVAL '1 day'.
 INSIDER_CLUSTER_SQL = text(
-    f"""
+    """
     SELECT
         ticker,
         COUNT(DISTINCT insider_name) AS unique_buyers,
@@ -26,7 +25,7 @@ INSIDER_CLUSTER_SQL = text(
     FROM insider_trades
     WHERE ticker = :ticker
       AND trade_type = 'buy'
-      AND timestamp >= NOW() - INTERVAL '{INSIDER_CLUSTER_WINDOW_DAYS} days'
+      AND timestamp >= NOW() - :window_days * INTERVAL '1 day'
     GROUP BY ticker
     HAVING COUNT(DISTINCT insider_name) >= :min_insiders
     """
@@ -37,7 +36,7 @@ def detect_insider_cluster(session: Session, ticker: str) -> dict | None:
     """Return an insider cluster signal dict when 2+ distinct insiders bought, else None."""
     row = session.execute(
         INSIDER_CLUSTER_SQL,
-        {"ticker": ticker, "min_insiders": MIN_INSIDER_CLUSTER_SIZE},
+        {"ticker": ticker, "min_insiders": MIN_INSIDER_CLUSTER_SIZE, "window_days": INSIDER_CLUSTER_WINDOW_DAYS},
     ).fetchone()
 
     if row is None:

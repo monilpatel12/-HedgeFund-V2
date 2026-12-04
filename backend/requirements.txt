@@ -18,3 +18,4 @@ tenacity
 python-dotenv
 psycopg2-binary
 yfinance
+tzdata
